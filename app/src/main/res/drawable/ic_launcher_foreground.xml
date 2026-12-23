@@ -1,0 +1,28 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Minimal warm cream bowl + sprout leaf -->
+    <path
+        android:fillColor="#FBF8F3"
+        android:pathData="M24,54C24,70 36,80 54,80C72,80 84,70 84,54L24,54Z" />
+    <path
+        android:fillColor="#F3EFE8"
+        android:pathData="M28,54C28,52 80,52 80,54L80,57L28,57Z" />
+    <path
+        android:fillColor="#E9F5EE"
+        android:pathData="M54,48C54,37 64,29 73,29C73,39 65,48 54,48Z" />
+    <path
+        android:fillColor="#D98A00"
+        android:pathData="M52,48C52,38 43,31 35,31C35,40 43,48 52,48Z" />
+    <path
+        android:fillColor="#1F6E4A"
+        android:pathData="M43,64m-3,0a3,3 0 1,0 6,0a3,3 0 1,0 -6,0" />
+    <path
+        android:fillColor="#D95D39"
+        android:pathData="M54,68m-3,0a3,3 0 1,0 6,0a3,3 0 1,0 -6,0" />
+    <path
+        android:fillColor="#D98A00"
+        android:pathData="M65,64m-3,0a3,3 0 1,0 6,0a3,3 0 1,0 -6,0" />
+</vector>
