@@ -137,6 +137,7 @@ private fun NoFudgeRoot(vm: NoFudgeViewModel) {
                     AppTab.CHAT -> ChatScreen(
                         state = state,
                         onChangeDate = vm::changeDate,
+                        onSelectDate = vm::jumpToDate,
                         onSend = vm::sendChatMessage,
                         onAttachPhoto = vm::attachPhoto,
                         onClearPhoto = vm::clearPendingPhoto,
@@ -151,7 +152,9 @@ private fun NoFudgeRoot(vm: NoFudgeViewModel) {
                             vm.selectTab(AppTab.FOODS)
                         },
                         onSelectModel = vm::selectAiModel,
-                        onOpenSettings = { vm.selectTab(AppTab.SETTINGS) }
+                        onOpenSettings = { vm.selectTab(AppTab.SETTINGS) },
+                        onQuickLogTemplate = vm::logQuickTemplate,
+                        onClearDay = vm::clearSelectedDate
                     )
 
                     AppTab.FOODS -> FoodsScreen(
@@ -161,7 +164,8 @@ private fun NoFudgeRoot(vm: NoFudgeViewModel) {
                         onFilterChange = vm::setFoodFilter,
                         onLogEntry = vm::logCatalogEntry,
                         onCreateCustom = vm::createCustomFood,
-                        onDeleteCustom = vm::deleteCustomEntry
+                        onDeleteCustom = vm::deleteCustomEntry,
+                        onUpdateCustomAliases = vm::updateCustomAliases
                     )
 
                     AppTab.HISTORY -> HistoryScreen(

@@ -28,7 +28,10 @@ class SettingsStore(context: Context) {
         carbsG = prefs.getInt("t_carbs", 220),
         fatG = prefs.getInt("t_fat", 65),
         fiberG = prefs.getInt("t_fiber", 30),
-        waterMl = prefs.getInt("t_water", 3000)
+        waterMl = prefs.getInt("t_water", 3000),
+        goal = CalorieGoal.entries.firstOrNull {
+            it.name == prefs.getString("t_goal", CalorieGoal.MAINTAIN.name)
+        } ?: CalorieGoal.MAINTAIN
     )
 
     fun saveTargets(targets: DailyTargets) {
@@ -39,6 +42,7 @@ class SettingsStore(context: Context) {
             .putInt("t_fat", targets.fatG)
             .putInt("t_fiber", targets.fiberG)
             .putInt("t_water", targets.waterMl)
+            .putString("t_goal", targets.goal.name)
             .apply()
     }
 

@@ -37,6 +37,12 @@ class FoodCatalog(
     fun pantryCount(): Int = baseFoods.values.count { it.source == FoodSource.STD }
     fun recipesCount(): Int = baseRecipes.size + customRecipes.size
     fun customCount(): Int = customFoods.size + customRecipes.size
+    fun savedRecipes(): List<RecipeDef> = customRecipes.toList()
+
+    fun savedFoodNames(): Set<String> = buildSet {
+        customFoods.forEach { add(normalize(it.name)) }
+        customRecipes.forEach { add(normalize(it.name)) }
+    }
 
     fun foodById(id: String): FoodItem? =
         customFoods.firstOrNull { it.id == id } ?: baseFoods[id]

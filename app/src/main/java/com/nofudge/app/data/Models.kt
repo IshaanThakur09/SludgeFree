@@ -180,13 +180,20 @@ data class ChatMessage(
     val timestamp: Long = System.currentTimeMillis()
 )
 
+enum class CalorieGoal(val label: String) {
+    CUT("Cut"),
+    MAINTAIN("Maintain"),
+    BULK("Bulk")
+}
+
 data class DailyTargets(
     val kcal: Int = 2000,
     val proteinG: Int = 120,
     val carbsG: Int = 220,
     val fatG: Int = 65,
     val fiberG: Int = 30,
-    val waterMl: Int = 3000
+    val waterMl: Int = 3000,
+    val goal: CalorieGoal = CalorieGoal.MAINTAIN
 )
 
 enum class ThemeMode(val label: String) {
@@ -209,3 +216,19 @@ data class DailySummary(
     val waterMl: Int,
     val mealCount: Int
 )
+
+/** Compact reference to a user-saved recipe or recently repeated meal for exact replay & quick-log. */
+data class MealTemplateRef(
+    val refId: String,
+    val name: String,
+    val mealSlot: MealSlot,
+    val unitLabel: String,
+    val ingredients: List<LoggedIngredient>,
+    val originTag: String,
+    val frequency: Int = 1,
+    val lastDateKey: String? = null,
+    val isYesterday: Boolean = false,
+    val aliases: List<String> = emptyList()
+) {
+    val macros: Macros get() = ingredients.fold(Macros()) { acc, ing -> acc + ing.macros }
+}

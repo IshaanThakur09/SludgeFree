@@ -25,6 +25,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.DeleteOutline
+import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -70,10 +71,12 @@ fun FoodsScreen(
     onFilterChange: (String) -> Unit,
     onLogEntry: (CatalogEntry, Double, MealSlot) -> Unit,
     onCreateCustom: (String, String, Double, Double, Double, Double, Double, Double) -> Unit,
-    onDeleteCustom: (String) -> Unit
+    onDeleteCustom: (String) -> Unit,
+    onUpdateCustomAliases: (CatalogEntry, String) -> Unit
 ) {
     val c = LocalNoFudgeColors.current
     var selectedEntry by remember { mutableStateOf<CatalogEntry?>(null) }
+    var editingAliasEntry by remember { mutableStateOf<CatalogEntry?>(null) }
     var showCreateDialog by remember { mutableStateOf(false) }
 
     Box(
@@ -196,6 +199,15 @@ fun FoodsScreen(
                         is CatalogEntry.Recipe -> "1 ${entry.def.defaultUnit}"
                         is CatalogEntry.SingleFood -> "100g"
                     }
+                    val extraAliases = if (entry.source == FoodSource.CUSTOM) {
+                        entry.aliases.filterNot { it.equals(entry.name, ignoreCase = true) }
+                    } else emptyList()
+                    val primaryTitle = if (extraAliases.isNotEmpty()) {
+                        extraAliases.first().replaceFirstChar { it.titlecase() }
+                    } else {
+                        entry.name
+                    }
+                    val otherAliases = if (extraAliases.size > 1) extraAliases.drop(1) else emptyList()
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -213,7 +225,7 @@ fun FoodsScreen(
                                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                                 ) {
                                     Text(
-                                        text = entry.name,
+                                        text = primaryTitle,
                                         style = MaterialTheme.typography.titleSmall,
                                         color = c.textPrimary,
                                         maxLines = 1,
@@ -222,12 +234,30 @@ fun FoodsScreen(
                                     )
                                     SourceLabel(entry.source)
                                 }
+                                if (extraAliases.isNotEmpty()) {
+                                    Text(
+                                        text = entry.name,
+                                        fontSize = 11.5.sp,
+                                        color = c.textSecondary,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
                                 Spacer(Modifier.height(2.dp))
                                 Text(
                                     text = "$meta · P ${LocalMealParser.fmt(macros.protein)}  C ${LocalMealParser.fmt(macros.carbs)}  F ${LocalMealParser.fmt(macros.fat)}  Fib ${LocalMealParser.fmt(macros.fiber)}",
                                     fontSize = 12.sp,
                                     color = c.textSecondary
                                 )
+                                if (otherAliases.isNotEmpty()) {
+                                    Text(
+                                        text = "also: ${otherAliases.joinToString(", ")}",
+                                        fontSize = 11.sp,
+                                        color = c.accent,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
                             }
                             Text(
                                 text = "${macros.roundedKcal}",
@@ -242,6 +272,12 @@ fun FoodsScreen(
                                 color = c.textSecondary
                             )
                             if (entry.source == FoodSource.CUSTOM) {
+                                IconButton(
+                                    onClick = { editingAliasEntry = entry },
+                                    modifier = Modifier.size(28.dp)
+                                ) {
+                                    Icon(Icons.Outlined.Edit, contentDescription = "Edit aliases", tint = c.textSecondary, modifier = Modifier.size(15.dp))
+                                }
                                 IconButton(
                                     onClick = { onDeleteCustom(entry.id) },
                                     modifier = Modifier.size(28.dp)
@@ -269,6 +305,17 @@ fun FoodsScreen(
         )
     }
 
+    editingAliasEntry?.let { entry ->
+        EditAliasesDialog(
+            entry = entry,
+            onDismiss = { editingAliasEntry = null },
+            onSave = { raw ->
+                onUpdateCustomAliases(entry, raw)
+                editingAliasEntry = null
+            }
+        )
+    }
+
     if (showCreateDialog) {
         CreateCustomFoodDialog(
             onDismiss = { showCreateDialog = false },
@@ -278,6 +325,71 @@ fun FoodsScreen(
             }
         )
     }
+}
+
+@Composable
+private fun EditAliasesDialog(
+    entry: CatalogEntry,
+    onDismiss: () -> Unit,
+    onSave: (String) -> Unit
+) {
+    val c = LocalNoFudgeColors.current
+    val initial = remember(entry.id) {
+        entry.aliases.filterNot { it.equals(entry.name, ignoreCase = true) }.joinToString(", ")
+    }
+    var aliasesText by remember(entry.id) { mutableStateOf(initial) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = c.card,
+        title = {
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text("Edit aliases", style = MaterialTheme.typography.titleMedium, color = c.textPrimary)
+                Text(
+                    entry.name,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = c.textSecondary,
+                    maxLines = 3,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    "Comma-separated shortcuts (e.g. shake, morning shake). Both AI and offline search use these.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = c.textSecondary
+                )
+                OutlinedTextField(
+                    value = aliasesText,
+                    onValueChange = { aliasesText = it },
+                    placeholder = { Text("shake, morning shake", color = c.textSecondary) },
+                    singleLine = false,
+                    minLines = 2,
+                    maxLines = 5,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = { onSave(aliasesText) }) {
+                Text("Save", color = c.accent)
+            }
+        },
+        dismissButton = {
+            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                if (initial.isNotEmpty() || aliasesText.isNotEmpty()) {
+                    TextButton(onClick = { onSave("") }) {
+                        Text("Clear", color = c.danger)
+                    }
+                }
+                TextButton(onClick = onDismiss) {
+                    Text("Cancel", color = c.textSecondary)
+                }
+            }
+        }
+    )
 }
 
 @Composable
@@ -298,10 +410,24 @@ private fun LogFoodDialog(
     }
     val unitLabel = if (entry is CatalogEntry.Recipe) entry.def.defaultUnit else "grams"
 
+    val extraAliases = if (entry.source == FoodSource.CUSTOM) {
+        entry.aliases.filterNot { it.equals(entry.name, ignoreCase = true) }
+    } else emptyList()
+    val dialogTitle = if (extraAliases.isNotEmpty()) {
+        extraAliases.first().replaceFirstChar { it.titlecase() }
+    } else entry.name
+
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = c.card,
-        title = { Text(entry.name, style = MaterialTheme.typography.titleMedium, color = c.textPrimary) },
+        title = {
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(dialogTitle, style = MaterialTheme.typography.titleMedium, color = c.textPrimary)
+                if (extraAliases.isNotEmpty()) {
+                    Text(entry.name, style = MaterialTheme.typography.bodySmall, color = c.textSecondary, maxLines = 2)
+                }
+            }
+        },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(entry.source.label, style = MaterialTheme.typography.labelSmall, color = c.textSecondary)

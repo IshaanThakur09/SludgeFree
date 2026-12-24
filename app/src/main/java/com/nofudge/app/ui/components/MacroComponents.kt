@@ -20,6 +20,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Add
+import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.Remove
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -42,6 +43,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.nofudge.app.data.CalorieGoal
 import com.nofudge.app.data.DailyTargets
 import com.nofudge.app.data.FoodSource
 import com.nofudge.app.data.LoggedIngredient
@@ -80,6 +82,12 @@ fun DailyMacroStrip(
     val consumed = totals.roundedKcal
     val rem = targets.kcal - consumed
     val over = rem < 0
+    val overColor = when (targets.goal) {
+        CalorieGoal.BULK -> c.accent
+        CalorieGoal.MAINTAIN -> c.aiEstColor
+        CalorieGoal.CUT -> c.danger
+    }
+    val overLabel = if (targets.goal == CalorieGoal.BULK) "${-rem} kcal surplus" else "${-rem} kcal over"
     val calFrac = if (targets.kcal > 0) (consumed.toFloat() / targets.kcal).coerceIn(0f, 1f) else 0f
     val animCal by animateFloatAsState(calFrac, tween(320), label = "cal")
 
@@ -96,7 +104,7 @@ fun DailyMacroStrip(
             ) {
                 Text(
                     text = buildAnnotatedString {
-                        withStyle(SpanStyle(fontSize = 28.sp, fontWeight = FontWeight.Bold, color = if (over) c.danger else c.textPrimary)) {
+                        withStyle(SpanStyle(fontSize = 28.sp, fontWeight = FontWeight.Bold, color = if (over) overColor else c.textPrimary)) {
                             append("$consumed")
                         }
                         withStyle(SpanStyle(fontSize = 14.sp, color = c.textSecondary)) {
@@ -105,10 +113,10 @@ fun DailyMacroStrip(
                     }
                 )
                 Text(
-                    text = if (over) "${-rem} kcal over" else "$rem left",
+                    text = if (over) overLabel else "$rem left",
                     fontSize = 13.sp,
                     fontWeight = FontWeight.Medium,
-                    color = if (over) c.danger else c.textSecondary
+                    color = if (over) overColor else c.textSecondary
                 )
             }
 
@@ -125,7 +133,7 @@ fun DailyMacroStrip(
                         .fillMaxWidth(animCal)
                         .height(5.dp)
                         .clip(RoundedCornerShape(99.dp))
-                        .background(if (over) c.danger else c.textPrimary)
+                        .background(if (over) overColor else c.textPrimary)
                 )
             }
 
@@ -201,6 +209,7 @@ private fun InlineMacroStat(
 @Composable
 fun MealLogCard(
     meal: LoggedMeal,
+    isSaved: Boolean = false,
     onUpdateIngredientGrams: (Long, Double) -> Unit,
     onScaleMeal: (LoggedMeal, Double) -> Unit,
     onChangeSlot: (Long, MealSlot) -> Unit,
@@ -238,6 +247,14 @@ fun MealLogCard(
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f, fill = false)
                     )
+                    if (meal.originTag == "Saved" || meal.originTag == "Repeated") {
+                        Text(
+                            text = if (meal.originTag == "Saved") "Saved" else "Repeat",
+                            fontSize = 10.sp,
+                            color = c.accent,
+                            fontWeight = FontWeight.Medium
+                        )
+                    }
                     if (meal.hasAiEstimate) {
                         Text("Est.", fontSize = 10.sp, color = c.aiEstColor, fontWeight = FontWeight.Medium)
                     }
@@ -356,12 +373,31 @@ fun MealLogCard(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
-                        Text(
-                            text = "Save to Foods",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = c.textPrimary,
-                            modifier = Modifier.clickable { onSaveCustom(meal) }
-                        )
+                        if (isSaved) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Icon(
+                                    Icons.Outlined.Check,
+                                    contentDescription = null,
+                                    tint = c.accent,
+                                    modifier = Modifier.size(13.dp)
+                                )
+                                Text(
+                                    text = "Saved to Foods",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = c.accent
+                                )
+                            }
+                        } else {
+                            Text(
+                                text = "Save to Foods",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = c.textPrimary,
+                                modifier = Modifier.clickable { onSaveCustom(meal) }
+                            )
+                        }
                         Text(
                             text = "Delete",
                             style = MaterialTheme.typography.labelMedium,

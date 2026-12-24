@@ -2,7 +2,9 @@ package com.nofudge.app
 
 import com.nofudge.app.data.FoodCatalog
 import com.nofudge.app.data.GeminiMealParser
+import com.nofudge.app.data.LoggedIngredient
 import com.nofudge.app.data.MealSlot
+import com.nofudge.app.data.MealTemplateRef
 import com.nofudge.app.domain.ChatIntent
 import com.nofudge.app.domain.LocalMealParser
 import org.json.JSONArray
@@ -316,5 +318,99 @@ class ParserAndCatalogTest {
         assertEquals(1, warnings.size)
         assertTrue(warnings[0].contains("55.0g"))
         assertTrue(warnings[0].contains("5.0g"))
+    }
+
+    @Test
+    fun savedAndRecentTemplateReplayAndTweaks() {
+        val gemini = GeminiMealParser(catalog)
+        val milk = catalog.foodById("STD_TONED_MILK")!!
+        val oats = catalog.foodById("STD_OATS")!!
+        val pb = catalog.foodById("STD_PEANUT_BUTTER")!!
+        val honey = catalog.foodById("STD_HONEY")!!
+
+        val shakeIngs = listOf(
+            LoggedIngredient(id = 11L, foodId = milk.id, name = milk.name, source = milk.source, grams = 450.0, isOil = false, per100 = milk.per100),
+            LoggedIngredient(id = 12L, foodId = oats.id, name = oats.name, source = oats.source, grams = 50.0, isOil = false, per100 = oats.per100),
+            LoggedIngredient(id = 13L, foodId = pb.id, name = pb.name, source = pb.source, grams = 25.0, isOil = false, per100 = pb.per100),
+            LoggedIngredient(id = 14L, foodId = honey.id, name = honey.name, source = honey.source, grams = 12.0, isOil = false, per100 = honey.per100)
+        )
+        val saved = MealTemplateRef(
+            refId = "S:CUST_1",
+            name = "Oats & PB Shake",
+            mealSlot = MealSlot.BREAKFAST,
+            unitLabel = "1 shake",
+            ingredients = shakeIngs,
+            originTag = "Saved"
+        )
+        val repeated = saved.copy(refId = "H:42", originTag = "Repeated", frequency = 5, isYesterday = true)
+
+        // 1. Exact Saved replay (empty ingredients)
+        val replaySaved = JSONArray().apply {
+            put(JSONObject().apply {
+                put("dishName", "Oats & PB Shake")
+                put("portionLabel", "1 serving")
+                put("reuseRef", "S:CUST_1")
+                put("mealType", "breakfast")
+                put("ingredients", JSONArray())
+            })
+        }
+        val (savedMeals, savedWarnings) = gemini.resolveDishesArray(replaySaved, "2026-12-24", MealSlot.BREAKFAST, "shake", listOf(saved, repeated))
+        assertTrue(savedWarnings.isEmpty())
+        assertEquals(1, savedMeals.size)
+        assertEquals("Saved", savedMeals[0].originTag)
+        assertEquals(4, savedMeals[0].ingredients.size)
+        assertEquals(0L, savedMeals[0].ingredients[0].id)
+        assertEquals(450.0, savedMeals[0].ingredients[0].grams, 0.01)
+        assertEquals("1 shake", savedMeals[0].unitLabel)
+
+        // 2. Repeated replay with 0.5x servings scaling
+        val replayHalf = JSONArray().apply {
+            put(JSONObject().apply {
+                put("dishName", "Oats & PB Shake")
+                put("portionLabel", "1 serving")
+                put("reuseRef", "H:42")
+                put("servings", 0.5)
+                put("mealType", "snack")
+                put("ingredients", JSONArray())
+            })
+        }
+        val (halfMeals, _) = gemini.resolveDishesArray(replayHalf, "2026-12-24", MealSlot.SNACK, "half shake", listOf(saved, repeated))
+        assertEquals(1, halfMeals.size)
+        assertEquals("Repeated", halfMeals[0].originTag)
+        assertEquals(0.5, halfMeals[0].servings, 0.01)
+        assertEquals("0.5× 1 shake", halfMeals[0].unitLabel)
+        assertEquals(225.0, halfMeals[0].ingredients[0].grams, 0.01)
+        assertEquals(25.0, halfMeals[0].ingredients[1].grams, 0.01)
+
+        // 3. Inline tweak (modified ingredients provided) overrides reuseRef replay
+        val tweaked = JSONArray().apply {
+            put(JSONObject().apply {
+                put("dishName", "Oats & PB Shake")
+                put("portionLabel", "1 shake (no honey)")
+                put("reuseRef", "S:CUST_1")
+                put("ingredients", JSONArray().apply {
+                    put(JSONObject().put("name", "toned milk").put("grams", 450.0).put("isOil", false))
+                    put(JSONObject().put("name", "dry oats").put("grams", 50.0).put("isOil", false))
+                    put(JSONObject().put("name", "peanut butter").put("grams", 30.0).put("isOil", false))
+                })
+            })
+        }
+        val (tweakedMeals, _) = gemini.resolveDishesArray(tweaked, "2026-12-24", MealSlot.SNACK, "shake with 30g pb no honey", listOf(saved, repeated))
+        assertEquals(1, tweakedMeals.size)
+        assertEquals("AI→DB", tweakedMeals[0].originTag)
+        assertEquals(3, tweakedMeals[0].ingredients.size)
+        assertEquals(30.0, tweakedMeals[0].ingredients[2].grams, 0.01)
+
+        // 4. Invalid reuseRef with empty ingredients produces no bogus meal
+        val badRef = JSONArray().apply {
+            put(JSONObject().apply {
+                put("dishName", "Mystery Shake")
+                put("portionLabel", "1 serving")
+                put("reuseRef", "H:99999")
+                put("ingredients", JSONArray())
+            })
+        }
+        val (badMeals, _) = gemini.resolveDishesArray(badRef, "2026-12-24", MealSlot.SNACK, "shake", listOf(saved, repeated))
+        assertTrue(badMeals.isEmpty())
     }
 }

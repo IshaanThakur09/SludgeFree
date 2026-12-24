@@ -22,6 +22,7 @@ import com.nofudge.app.data.LoggedIngredient
 import com.nofudge.app.data.LoggedMeal
 import com.nofudge.app.data.Macros
 import com.nofudge.app.data.MealSlot
+import com.nofudge.app.data.MealTemplateRef
 import com.nofudge.app.data.RecipeDef
 import com.nofudge.app.data.RecipeIngredientDef
 import com.nofudge.app.data.ThemeMode
@@ -65,6 +66,8 @@ data class NoFudgeUiState(
     val catalogResults: List<CatalogEntry> = emptyList(),
     val catalogStats: String = "",
     val historySummaries: List<DailySummary> = emptyList(),
+    val quickLogTemplates: List<MealTemplateRef> = emptyList(),
+    val savedFoodNames: Set<String> = emptySet(),
     val toastMessage: String? = null,
     val aiTestStatus: String? = null
 ) {
@@ -143,14 +146,71 @@ class NoFudgeViewModel(application: Application) : AndroidViewModel(application)
         val msgs = db.getMessagesForDate(key)
         val meals = db.getMealsForDate(key)
         val totals = meals.fold(Macros()) { acc, m -> acc + m.macros }
+        val quickTemplates = computeQuickLogTemplates(key)
         _state.update {
             it.copy(
                 selectedDate = date,
                 messages = msgs,
                 mealsById = meals.associateBy { m -> m.id },
-                todayTotals = totals
+                todayTotals = totals,
+                quickLogTemplates = quickTemplates,
+                savedFoodNames = catalog.savedFoodNames()
             )
         }
+    }
+
+    private fun buildSavedTemplates(): List<MealTemplateRef> {
+        val defaultSlot = MealSlot.guessFromHour(LocalTime.now().hour)
+        return catalog.savedRecipes().mapNotNull { def ->
+            val ings = catalog.buildLoggedIngredients(def, 1.0)
+            if (ings.isEmpty()) return@mapNotNull null
+            MealTemplateRef(
+                refId = "S:${def.id}",
+                name = def.name,
+                mealSlot = defaultSlot,
+                unitLabel = "1 ${def.defaultUnit}",
+                ingredients = ings,
+                originTag = "Saved",
+                aliases = def.aliases
+            )
+        }
+    }
+
+    private fun computeQuickLogTemplates(referenceDateKey: String): List<MealTemplateRef> {
+        val saved = buildSavedTemplates()
+        val recent = db.getRecentMealTemplates(referenceDateKey, daysBack = 14, limit = 20)
+        val seen = mutableSetOf<String>()
+        val combined = mutableListOf<MealTemplateRef>()
+        for (t in saved + recent) {
+            val k = FoodCatalog.normalize(t.name).ifBlank { t.name.trim().lowercase() }
+            if (seen.add(k)) combined.add(t)
+            if (combined.size >= 20) break
+        }
+        return combined
+    }
+
+    fun logQuickTemplate(template: MealTemplateRef) {
+        val key = _state.value.dateKey
+        val slot = if (template.originTag == "Repeated") template.mealSlot else MealSlot.guessFromHour(LocalTime.now().hour)
+        val meal = LoggedMeal(
+            dateKey = key,
+            name = template.name,
+            mealSlot = slot,
+            servings = 1.0,
+            unitLabel = template.unitLabel,
+            originTag = template.originTag,
+            ingredients = template.ingredients.map { it.copy(id = 0L) }
+        )
+        db.insertMessage(
+            ChatMessage(
+                dateKey = key,
+                role = ChatRole.USER,
+                type = ChatMessageType.TEXT,
+                text = template.name
+            )
+        )
+        persistMealsWithMessage(key, listOf(meal), replyText = "Logged ${template.name} (${template.originTag})")
+        refreshHistory()
     }
 
     fun attachPhoto(uri: Uri) {
@@ -419,6 +479,8 @@ class NoFudgeViewModel(application: Application) : AndroidViewModel(application)
             val recentMeals = db.getMealsForDate(key)
             val recentMsgs = db.getMessagesForDate(key).dropLast(1)
             val curTotals = recentMeals.fold(Macros()) { acc, m -> acc + m.macros }
+            val savedTemplates = buildSavedTemplates()
+            val recentTemplates = db.getRecentMealTemplates(key, daysBack = 14, limit = 12)
             when (
                 val res = geminiParser.parseMeal(
                     context = app,
@@ -430,7 +492,9 @@ class NoFudgeViewModel(application: Application) : AndroidViewModel(application)
                     recentMeals = recentMeals,
                     recentMessages = recentMsgs,
                     todayTotals = curTotals,
-                    targets = _state.value.targets
+                    targets = _state.value.targets,
+                    savedTemplates = savedTemplates,
+                    recentTemplates = recentTemplates
                 )
             ) {
                 is AiParseResult.Success -> {
@@ -579,6 +643,11 @@ class NoFudgeViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun saveMealAsCustomFood(meal: LoggedMeal) {
+        val normName = FoodCatalog.normalize(meal.name)
+        if (normName in catalog.savedFoodNames()) {
+            _state.update { it.copy(toastMessage = "\"${meal.name}\" is already saved to My Foods", savedFoodNames = catalog.savedFoodNames()) }
+            return
+        }
         val m = meal.macros
         val safeServings = meal.servings.coerceAtLeast(0.1)
         val totalGrams = meal.ingredients.sumOf { it.grams }.coerceAtLeast(10.0)
@@ -586,6 +655,7 @@ class NoFudgeViewModel(application: Application) : AndroidViewModel(application)
         val per100Scale = 100.0 / totalGrams
         val id = "CUST_${System.currentTimeMillis()}"
         val hasOnlyDbIngs = meal.ingredients.all { it.source != FoodSource.AI_EST }
+        val autoAliases = listOf(meal.name.trim().lowercase()).filter { it.isNotEmpty() }
 
         if (hasOnlyDbIngs && meal.ingredients.size > 1) {
             val recipe = RecipeDef(
@@ -594,7 +664,7 @@ class NoFudgeViewModel(application: Application) : AndroidViewModel(application)
                 category = "My Saved",
                 defaultUnit = meal.unitLabel.replace(Regex("^[0-9.]+\\s*"), "").ifBlank { "serving" },
                 unitAliases = listOf("serving", "pc", "piece", "katori", "plate"),
-                aliases = listOf(meal.name.lowercase()),
+                aliases = autoAliases,
                 ingredients = meal.ingredients.map {
                     RecipeIngredientDef(
                         foodId = it.foodId,
@@ -611,7 +681,7 @@ class NoFudgeViewModel(application: Application) : AndroidViewModel(application)
                 name = meal.name,
                 group = "My Saved",
                 source = FoodSource.CUSTOM,
-                aliases = listOf(meal.name.lowercase()),
+                aliases = autoAliases,
                 per100 = m.scaled(per100Scale),
                 unitName = "serving",
                 unitGrams = FoodCatalog.round1(perUnitGrams)
@@ -620,6 +690,7 @@ class NoFudgeViewModel(application: Application) : AndroidViewModel(application)
         }
         val (cf, cr) = db.loadCustomEntries()
         catalog.replaceCustom(cf, cr)
+        reloadDate(_state.value.selectedDate)
         _state.update { it.copy(toastMessage = "Saved \"${meal.name}\" to My Foods!", catalogStats = buildCatalogStats()) }
         refreshCatalog()
     }
@@ -723,7 +794,8 @@ class NoFudgeViewModel(application: Application) : AndroidViewModel(application)
         db.saveCustomFood(item)
         val (cf, cr) = db.loadCustomEntries()
         catalog.replaceCustom(cf, cr)
-        _state.update { it.copy(toastMessage = "Created \"${item.name}\"", catalogStats = buildCatalogStats()) }
+        reloadDate(_state.value.selectedDate)
+        _state.update { it.copy(toastMessage = "Created \"${item.name}\"", catalogStats = buildCatalogStats(), savedFoodNames = catalog.savedFoodNames()) }
         refreshCatalog()
     }
 
@@ -731,7 +803,23 @@ class NoFudgeViewModel(application: Application) : AndroidViewModel(application)
         db.deleteCustomEntry(id)
         val (cf, cr) = db.loadCustomEntries()
         catalog.replaceCustom(cf, cr)
+        reloadDate(_state.value.selectedDate)
         _state.update { it.copy(toastMessage = "Deleted saved item", catalogStats = buildCatalogStats()) }
+        refreshCatalog()
+    }
+
+    fun updateCustomAliases(entry: CatalogEntry, rawCommaSeparated: String) {
+        val baseName = entry.name.trim().lowercase()
+        val parsed = rawCommaSeparated
+            .split(",")
+            .map { it.trim().lowercase() }
+            .filter { it.length >= 2 }
+        val finalAliases = (listOf(baseName) + parsed).distinct()
+        db.updateCustomAliases(entry.id, finalAliases)
+        val (cf, cr) = db.loadCustomEntries()
+        catalog.replaceCustom(cf, cr)
+        reloadDate(_state.value.selectedDate)
+        _state.update { it.copy(toastMessage = "Aliases updated for \"${entry.name}\"") }
         refreshCatalog()
     }
 
@@ -824,6 +912,14 @@ class NoFudgeViewModel(application: Application) : AndroidViewModel(application)
     fun setThemeMode(mode: ThemeMode) {
         store.saveThemeMode(mode)
         _state.update { it.copy(themeMode = mode) }
+    }
+
+    fun clearSelectedDate() {
+        val key = _state.value.dateKey
+        db.clearDateData(key)
+        reloadDate(_state.value.selectedDate)
+        refreshHistory()
+        _state.update { it.copy(toastMessage = "Cleared chat & meals for $key") }
     }
 
     fun clearAllLogs() {

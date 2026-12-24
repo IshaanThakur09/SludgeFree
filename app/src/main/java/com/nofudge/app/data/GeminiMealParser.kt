@@ -175,13 +175,23 @@ class GeminiMealParser(
         recentMeals: List<LoggedMeal> = emptyList(),
         recentMessages: List<ChatMessage> = emptyList(),
         todayTotals: Macros = Macros(),
-        targets: DailyTargets = DailyTargets()
+        targets: DailyTargets = DailyTargets(),
+        savedTemplates: List<MealTemplateRef> = emptyList(),
+        recentTemplates: List<MealTemplateRef> = emptyList()
     ): AiParseResult = withContext(Dispatchers.IO) {
         if (!settings.isConfigured) {
             return@withContext AiParseResult.Failure("No Gemini API key configured. Add one in Settings.")
         }
         val activeModel = settings.model.ifBlank { DEFAULT_MODEL }
-        val contextSummary = buildContextSummary(recentMeals, recentMessages, todayTotals, targets)
+        val contextSummary = buildContextSummary(
+            recentMeals = recentMeals,
+            recentMessages = recentMessages,
+            todayTotals = todayTotals,
+            targets = targets,
+            savedTemplates = savedTemplates,
+            recentTemplates = recentTemplates
+        )
+        val allTemplates = savedTemplates + recentTemplates
 
         // Unified Action Lane: EVERY message gets real dishes/updates/deleteMealIds tools so
         // the AI can never pretend it edited/added/deleted something inside a text-only lane!
@@ -228,6 +238,7 @@ class GeminiMealParser(
                             "CRITICAL: Whenever you tell the user you logged, added, updated, restored, or removed a meal/oil/ingredient, you MUST emit the corresponding entry in 'dishes', 'updates', or 'deleteMealIds' in THIS exact JSON response. NEVER claim you changed the log if those arrays are empty. " +
                             "If the user says 'there was oil used', 'add oil back', or 'just assume' for an existing meal, immediately emit updates: [{mealId, newOilGrams: 5}] (1 tsp = 5g default). " +
                             "DECOMPOSE EXPLICIT RECIPES: Whenever the user lists specific ingredients or amounts for a dish (e.g., eggs + onion + tomato + 5g oil, or a custom shake with exact ml/g), emit EVERY listed ingredient individually with its exact weight — NEVER drop vegetables (onion, tomato, etc.) and NEVER replace them with a generic composite dish. Only use default recipe ingredients when the user gives a dish name with no ingredient list. " +
+                            "SAVED & RECENT REPLAY: When the user refers to a meal matching an entry in 'Saved' or 'Recent (14d)' (e.g. 'shake', 'my shake', 'same breakfast as yesterday') with NO ingredient changes, set 'reuseRef' to its exact [ref=...] value (e.g. 'S:CUST_123' or 'H:42'), set 'servings' (default 1, or 0.5/2 etc.), and leave 'ingredients' EMPTY — the app copies exact stored grams deterministically. Prefer Saved > most frequent > most recent. If the user tweaks an ingredient (e.g. 'shake without honey', '30g pb instead'), omit 'reuseRef' and emit the full modified 'ingredients' list using the ingredients listed in that entry. Only ask to clarify (with empty 'dishes') when two saved/recent meals genuinely tie on a vague shorthand. " +
                             "POOLED QUANTITIES: When the user writes 'X g TOTAL across N slices/rotis' (e.g. '8g desi ghee TOTAL across 3 rotis', '10g white sugar TOTAL across 3 slices'), record that weight ONCE (8g, 10g) — NEVER multiply it per slice/roti. " +
                             "EXACT WEIGHTS & OIL: Copy stated gram/ml weights verbatim (do NOT inflate 5g/1 tsp oil into 50g/55g or add veggie weights into oil). Standard unweighed defaults: 1 tsp oil/ghee=5g, 1 tbsp=15g, 1 medium egg=50g edible, 1 small onion=40g, 1 small tomato=50g. Set isOil=true ONLY for pure oils, ghee, butter, or vanaspati (never for eggs, nuts, peanut butter, milk, or veggies). " +
                             "QUALIFIERS: Preserve nutrition qualifiers verbatim in ingredient 'name' (e.g., 'toned milk', 'double toned milk', 'skim milk', 'full cream milk', 'dry oats', 'boiled egg', 'raw egg', 'brown bread', 'white bread', 'white sugar', 'desi ghee'). Do NOT drop 'toned'/'skim'/'dry'/'boiled'. " +
@@ -294,7 +305,7 @@ class GeminiMealParser(
 
                 // Parse new dishes
                 val dishesArr = parsed.optJSONArray("dishes") ?: JSONArray()
-                val (meals, sanityWarnings) = resolveDishesArray(dishesArr, dateKey, defaultSlot, userText)
+                val (meals, sanityWarnings) = resolveDishesArray(dishesArr, dateKey, defaultSlot, userText, allTemplates)
 
                 val baseReply = parsed.optString("reply", "").trim()
                 val reply = if (sanityWarnings.isEmpty()) baseReply else {
@@ -319,19 +330,55 @@ class GeminiMealParser(
         dishesArr: JSONArray,
         dateKey: String,
         defaultSlot: MealSlot,
-        userText: String = ""
+        userText: String = "",
+        templates: List<MealTemplateRef> = emptyList()
     ): Pair<List<LoggedMeal>, List<String>> {
         val maxStatedOilG = extractMaxStatedOilGrams(userText)
+        val templateByRef = templates.associateBy { it.refId }
         val meals = mutableListOf<LoggedMeal>()
         val warnings = mutableListOf<String>()
 
         for (i in 0 until dishesArr.length()) {
             val d = dishesArr.getJSONObject(i)
-            val dishName = d.optString("dishName", "Meal Item").ifBlank { "Meal Item" }
+            val dishName = d.optString("dishName", "").ifBlank { "Meal Item" }
             val slotStr = d.optString("mealType", "").uppercase()
             val slot = MealSlot.entries.firstOrNull { it.name == slotStr } ?: defaultSlot
             val unitLabel = d.optString("portionLabel", "1 serving").ifBlank { "1 serving" }
             val ingArr = d.optJSONArray("ingredients") ?: JSONArray()
+            val reuseRef = d.optString("reuseRef", "").trim().takeIf { it.isNotBlank() }
+            val rawServings = if (d.has("servings") && !d.isNull("servings")) d.optDouble("servings", 1.0) else 1.0
+            val servings = rawServings.takeIf { it.isFinite() && it > 0.0 }?.coerceIn(0.15, 25.0) ?: 1.0
+
+            // Exact replay path: copy stored ingredients verbatim when reuseRef matches and no inline overrides were given
+            val matchedTemplate = reuseRef?.let { templateByRef[it] }
+            if (matchedTemplate != null && ingArr.length() == 0) {
+                val replayedIngs = matchedTemplate.ingredients.map { ing ->
+                    ing.copy(
+                        id = 0L,
+                        grams = FoodCatalog.round1(ing.grams * servings)
+                    )
+                }
+                val resolvedName = if (dishName == "Meal Item") matchedTemplate.name else dishName
+                val resolvedLabel = when {
+                    servings != 1.0 && unitLabel == "1 serving" ->
+                        "${com.nofudge.app.domain.LocalMealParser.fmt(servings)}× ${matchedTemplate.unitLabel}"
+                    unitLabel == "1 serving" -> matchedTemplate.unitLabel
+                    else -> unitLabel
+                }
+                meals.add(
+                    LoggedMeal(
+                        dateKey = dateKey,
+                        name = resolvedName,
+                        mealSlot = slot,
+                        servings = servings,
+                        unitLabel = resolvedLabel,
+                        originTag = matchedTemplate.originTag,
+                        ingredients = replayedIngs
+                    )
+                )
+                continue
+            }
+
             val loggedIngs = mutableListOf<LoggedIngredient>()
             var verifiedCount = 0
 
@@ -475,10 +522,26 @@ class GeminiMealParser(
         recentMeals: List<LoggedMeal>,
         recentMessages: List<ChatMessage>,
         todayTotals: Macros,
-        targets: DailyTargets
+        targets: DailyTargets,
+        savedTemplates: List<MealTemplateRef> = emptyList(),
+        recentTemplates: List<MealTemplateRef> = emptyList()
     ): String {
         val sb = StringBuilder()
         sb.append("Today: ${todayTotals.roundedKcal}/${targets.kcal} kcal, P ${todayTotals.protein.toInt()}/${targets.proteinG}g, C ${todayTotals.carbs.toInt()}/${targets.carbsG}g, F ${todayTotals.fat.toInt()}/${targets.fatG}g\n")
+        if (savedTemplates.isNotEmpty()) {
+            sb.append("Saved:\n")
+            savedTemplates.take(15).forEach { t ->
+                val aliasPart = if (t.aliases.isNotEmpty()) " | aliases: ${t.aliases.take(3).joinToString(", ")}" else ""
+                sb.append("[ref=${t.refId}] ${t.name} (${t.unitLabel}, ${t.macros.roundedKcal} kcal$aliasPart | ${formatTemplateIngredients(t)})\n")
+            }
+        }
+        if (recentTemplates.isNotEmpty()) {
+            sb.append("Recent (14d):\n")
+            recentTemplates.take(12).forEach { t ->
+                val whenTag = if (t.isYesterday) ", yesterday" else ""
+                sb.append("[ref=${t.refId}] ${t.name} (${t.unitLabel}, ${t.macros.roundedKcal} kcal, ${t.frequency}x$whenTag | ${formatTemplateIngredients(t)})\n")
+            }
+        }
         if (recentMeals.isNotEmpty()) {
             sb.append("Logged meals:\n")
             recentMeals.takeLast(8).forEach { m ->
@@ -494,6 +557,13 @@ class GeminiMealParser(
             }
         }
         return sb.toString().trim()
+    }
+
+    private fun formatTemplateIngredients(t: MealTemplateRef): String {
+        return t.ingredients.take(6).joinToString(", ") { ing ->
+            val shortName = ing.name.substringBefore(" (").take(22).trim()
+            "${com.nofudge.app.domain.LocalMealParser.fmt(ing.grams)}g $shortName"
+        }
     }
 
     private fun isLikelyCasualChat(text: String): Boolean {
@@ -534,10 +604,12 @@ class GeminiMealParser(
                 put("type", "array")
                 put("items", JSONObject().apply {
                     put("type", "object")
-                    put("required", JSONArray(listOf("dishName", "portionLabel", "ingredients")))
+                    put("required", JSONArray(listOf("dishName", "portionLabel")))
                     put("properties", JSONObject().apply {
                         put("dishName", JSONObject().put("type", "string"))
                         put("portionLabel", JSONObject().put("type", "string"))
+                        put("reuseRef", JSONObject().put("type", "string"))
+                        put("servings", JSONObject().put("type", "number"))
                         put("mealType", JSONObject().put("type", "string").put("enum", JSONArray(listOf("breakfast", "lunch", "dinner", "snack"))))
                         put("ingredients", JSONObject().apply {
                             put("type", "array")

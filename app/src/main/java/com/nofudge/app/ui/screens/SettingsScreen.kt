@@ -50,6 +50,7 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.nofudge.app.data.AiSettings
+import com.nofudge.app.data.CalorieGoal
 import com.nofudge.app.data.DailyTargets
 import com.nofudge.app.data.ThemeMode
 import com.nofudge.app.ui.theme.LocalNoFudgeColors
@@ -79,6 +80,7 @@ fun SettingsScreen(
     var carbs by remember(state.targets) { mutableStateOf(state.targets.carbsG.toString()) }
     var fat by remember(state.targets) { mutableStateOf(state.targets.fatG.toString()) }
     var fiber by remember(state.targets) { mutableStateOf(state.targets.fiberG.toString()) }
+    var selectedGoal by remember(state.targets) { mutableStateOf(state.targets.goal) }
 
     var apiKey by remember(state.aiSettings) { mutableStateOf(state.aiSettings.apiKey) }
     var model by remember(state.aiSettings) { mutableStateOf(state.aiSettings.model) }
@@ -155,9 +157,15 @@ fun SettingsScreen(
                 ) {
                     Text("Targets", style = MaterialTheme.typography.titleMedium, color = c.textPrimary)
                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        TextPreset("Cut") { kcal = "1700"; protein = "130"; carbs = "165"; fat = "55"; fiber = "30" }
-                        TextPreset("Maintain") { kcal = "2100"; protein = "130"; carbs = "240"; fat = "68"; fiber = "30" }
-                        TextPreset("Bulk") { kcal = "2600"; protein = "150"; carbs = "320"; fat = "78"; fiber = "35" }
+                        TextPreset("Cut", selectedGoal == CalorieGoal.CUT) {
+                            selectedGoal = CalorieGoal.CUT; kcal = "1700"; protein = "130"; carbs = "165"; fat = "55"; fiber = "30"
+                        }
+                        TextPreset("Maintain", selectedGoal == CalorieGoal.MAINTAIN) {
+                            selectedGoal = CalorieGoal.MAINTAIN; kcal = "2100"; protein = "130"; carbs = "240"; fat = "68"; fiber = "30"
+                        }
+                        TextPreset("Bulk", selectedGoal == CalorieGoal.BULK) {
+                            selectedGoal = CalorieGoal.BULK; kcal = "2600"; protein = "150"; carbs = "320"; fat = "78"; fiber = "35"
+                        }
                     }
                 }
                 Spacer(Modifier.height(10.dp))
@@ -180,7 +188,8 @@ fun SettingsScreen(
                             proteinG = protein.toIntOrNull()?.coerceIn(20, 400) ?: 120,
                             carbsG = carbs.toIntOrNull()?.coerceIn(20, 800) ?: 220,
                             fatG = fat.toIntOrNull()?.coerceIn(15, 250) ?: 65,
-                            fiberG = fiber.toIntOrNull()?.coerceIn(5, 120) ?: 30
+                            fiberG = fiber.toIntOrNull()?.coerceIn(5, 120) ?: 30,
+                            goal = selectedGoal
                         )
                     )
                 }
@@ -459,12 +468,13 @@ private fun formatTokens(tokens: Long): String = when {
 }
 
 @Composable
-private fun TextPreset(label: String, onClick: () -> Unit) {
+private fun TextPreset(label: String, selected: Boolean = false, onClick: () -> Unit) {
     val c = LocalNoFudgeColors.current
     Text(
         text = label,
         style = MaterialTheme.typography.labelSmall,
-        color = c.textSecondary,
+        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+        color = if (selected) c.accent else c.textSecondary,
         modifier = Modifier.clickable(onClick = onClick)
     )
 }

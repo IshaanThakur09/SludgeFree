@@ -355,6 +355,24 @@ class NoFudgeDatabase(context: Context) : SQLiteOpenHelper(context, "nofudge.db"
         writableDatabase.delete("custom_foods", "id = ?", arrayOf(id))
     }
 
+    fun updateCustomAliases(id: String, aliases: List<String>) {
+        val db = writableDatabase
+        val clean = aliases.map { it.trim().lowercase() }.filter { it.isNotEmpty() }.distinct()
+        var existingRecipeJson: String? = null
+        db.rawQuery("SELECT recipe_json FROM custom_foods WHERE id = ?", arrayOf(id)).use { c ->
+            if (c.moveToFirst()) existingRecipeJson = c.getString(0)
+        }
+        val cv = ContentValues().apply {
+            put("aliases_json", JSONArray(clean).toString())
+            if (!existingRecipeJson.isNullOrBlank()) {
+                val obj = JSONObject(existingRecipeJson)
+                obj.put("aliases", JSONArray(clean))
+                put("recipe_json", obj.toString())
+            }
+        }
+        db.update("custom_foods", cv, "id = ?", arrayOf(id))
+    }
+
     fun loadCustomEntries(): Pair<List<FoodItem>, List<RecipeDef>> {
         val foods = mutableListOf<FoodItem>()
         val recipes = mutableListOf<RecipeDef>()
@@ -407,6 +425,72 @@ class NoFudgeDatabase(context: Context) : SQLiteOpenHelper(context, "nofudge.db"
         return dates.flatMap { getMealsForDate(it) }
     }
 
+    /**
+     * Returns distinct meals from the preceding [daysBack] days (excluding [referenceDateKey]),
+     * ranked by frequency then recency so Gemini & quick-log chips can replay exact ingredients.
+     */
+    fun getRecentMealTemplates(
+        referenceDateKey: String,
+        daysBack: Int = 14,
+        limit: Int = 12
+    ): List<MealTemplateRef> {
+        val refDate = runCatching { java.time.LocalDate.parse(referenceDateKey) }.getOrNull() ?: return emptyList()
+        val minDateKey = refDate.minusDays(daysBack.toLong()).toString()
+        val yesterdayKey = refDate.minusDays(1).toString()
+
+        val dates = mutableListOf<String>()
+        readableDatabase.rawQuery(
+            "SELECT DISTINCT date_key FROM logged_meals WHERE date_key >= ? AND date_key < ? ORDER BY date_key DESC",
+            arrayOf(minDateKey, referenceDateKey)
+        ).use { c ->
+            while (c.moveToNext()) dates.add(c.getString(0))
+        }
+        if (dates.isEmpty()) return emptyList()
+
+        data class Agg(var count: Int, var latest: LoggedMeal)
+        val grouped = linkedMapOf<String, Agg>()
+        for (dk in dates) {
+            val dayMeals = getMealsForDate(dk).asReversed()
+            for (m in dayMeals) {
+                if (m.ingredients.isEmpty()) continue
+                val normKey = FoodCatalog.normalize(m.name).ifBlank { m.name.trim().lowercase() }
+                val existing = grouped[normKey]
+                if (existing == null) {
+                    grouped[normKey] = Agg(count = 1, latest = m)
+                } else {
+                    existing.count += 1
+                    if (m.dateKey > existing.latest.dateKey ||
+                        (m.dateKey == existing.latest.dateKey && m.timestamp > existing.latest.timestamp)
+                    ) {
+                        existing.latest = m
+                    }
+                }
+            }
+        }
+
+        return grouped.values
+            .sortedWith(
+                compareByDescending<Agg> { it.count }
+                    .thenByDescending { it.latest.dateKey }
+                    .thenByDescending { it.latest.timestamp }
+            )
+            .take(limit)
+            .map { agg ->
+                val m = agg.latest
+                MealTemplateRef(
+                    refId = "H:${m.id}",
+                    name = m.name,
+                    mealSlot = m.mealSlot,
+                    unitLabel = m.unitLabel,
+                    ingredients = m.ingredients,
+                    originTag = "Repeated",
+                    frequency = agg.count,
+                    lastDateKey = m.dateKey,
+                    isYesterday = m.dateKey == yesterdayKey
+                )
+            }
+    }
+
     fun getSummaryForDate(dateKey: String): DailySummary {
         val meals = getMealsForDate(dateKey)
         val macros = meals.fold(Macros()) { acc, m -> acc + m.macros }
@@ -416,6 +500,19 @@ class NoFudgeDatabase(context: Context) : SQLiteOpenHelper(context, "nofudge.db"
             waterMl = getWaterMl(dateKey),
             mealCount = meals.size
         )
+    }
+
+    fun clearDateData(dateKey: String) {
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            db.delete("logged_meals", "date_key = ?", arrayOf(dateKey))
+            db.delete("chat_messages", "date_key = ?", arrayOf(dateKey))
+            db.delete("water_logs", "date_key = ?", arrayOf(dateKey))
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
     }
 
     fun clearAllData() {
