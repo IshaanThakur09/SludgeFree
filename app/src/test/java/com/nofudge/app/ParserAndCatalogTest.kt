@@ -1,11 +1,15 @@
 package com.nofudge.app
 
 import com.nofudge.app.data.FoodCatalog
+import com.nofudge.app.data.GeminiMealParser
 import com.nofudge.app.data.MealSlot
 import com.nofudge.app.domain.ChatIntent
 import com.nofudge.app.domain.LocalMealParser
+import org.json.JSONArray
+import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -118,5 +122,199 @@ class ParserAndCatalogTest {
         val ghee = catalog.bestRawFoodMatch("desi ghee")
         assertNotNull(ghee)
         assertEquals("IFCT_T013", ghee!!.id)
+    }
+
+    @Test
+    fun variantStrictRawFoodMatching() {
+        // Bug 2 root cause: "toned cow milk" must NOT fall back to IFCT_L002 (whole cow milk)
+        assertEquals("STD_TONED_MILK", catalog.bestRawFoodMatch("toned cow milk")?.id)
+        assertEquals("STD_TONED_MILK", catalog.bestRawFoodMatch("normal toned cow milk")?.id)
+        assertEquals("STD_TONED_MILK", catalog.bestRawFoodMatch("toned milk")?.id)
+        assertEquals("STD_SKIM_MILK", catalog.bestRawFoodMatch("skim milk")?.id)
+        assertEquals("STD_SKIM_MILK", catalog.bestRawFoodMatch("double toned milk")?.id)
+        assertEquals("IFCT_L001", catalog.bestRawFoodMatch("full cream milk")?.id)
+        assertEquals("IFCT_L001", catalog.bestRawFoodMatch("buffalo milk")?.id)
+        assertEquals("IFCT_L002", catalog.bestRawFoodMatch("whole cow milk")?.id)
+
+        // Egg state & part qualifiers
+        assertEquals("IFCT_M004", catalog.bestRawFoodMatch("boiled egg")?.id)
+        assertEquals("IFCT_M001", catalog.bestRawFoodMatch("raw egg")?.id)
+        assertEquals("IFCT_M001", catalog.bestRawFoodMatch("whole egg")?.id)
+        assertEquals("IFCT_M005", catalog.bestRawFoodMatch("boiled egg white")?.id)
+
+        // Tomato must NEVER fuzzy-match Potato ("tomato" vs "potato" has edit distance 2 on len 6)
+        assertEquals("IFCT_D075", catalog.bestRawFoodMatch("small tomato")?.id)
+        assertEquals("IFCT_D075", catalog.bestRawFoodMatch("small chopped tomato")?.id)
+        assertEquals("IFCT_G018", catalog.bestRawFoodMatch("small chopped onion")?.id)
+
+        // Bread variants
+        assertEquals("STD_BREAD_BROWN", catalog.bestRawFoodMatch("toasted brown bread")?.id)
+        assertEquals("STD_BREAD_WHITE", catalog.bestRawFoodMatch("white bread")?.id)
+
+        // Composite bhurji dish names must not silently collapse to a single plain egg
+        assertNull(catalog.bestRawFoodMatch("egg bhurji"))
+        assertNull(catalog.bestRawFoodMatch("anda bhurji"))
+    }
+
+    @Test
+    fun localEggBhurjiRecipeIsNotCorrupted() {
+        val bhurji = catalog.recipeById("REC_EGG_BHURJI")
+        assertNotNull(bhurji)
+        val macros = catalog.macrosForRecipe(bhurji!!, 1.0)
+        assertTrue("REC_EGG_BHURJI kcal=${macros.kcal}", macros.kcal in 195.0..235.0)
+        assertTrue("REC_EGG_BHURJI fat=${macros.fat}", macros.fat in 13.0..18.0)
+        assertTrue("REC_EGG_BHURJI carbs=${macros.carbs}", macros.carbs > 2.0)
+        assertTrue("REC_EGG_BHURJI fiber=${macros.fiber}", macros.fiber > 0.5)
+    }
+
+    @Test
+    fun dec21FullDayReproductionThroughResolver() {
+        val gemini = GeminiMealParser(catalog)
+        val userPrompt = """
+            - 2 standard 70g packets of Maggi Masala instant noodles (140g dry noodles total), boiled with extra plain water (no oil/butter/cheese)
+            - 3 medium whole boiled eggs (plain)
+            - 2 medium ripe bananas (~200g total) + 1 medium guava (~100g)
+            - 1 plain brown bread slice (~28g) + 3 toasted brown bread slices (~84g) with 8g desi ghee TOTAL and 10g white sugar TOTAL across the 3 slices
+            - 1 shake blended ONLY with: 450ml normal toned cow milk, 50g dry plain Saffola oats, 25g creamy peanut butter, 12g raw cashews, 12g honey
+            - Home-style anda bhurji: 2 medium whole eggs, 1 small chopped onion, 1 small chopped tomato, 5g (~1 tsp) cooking oil
+            - 3 medium whole-wheat rotis (~100g dry atta total) with 8g desi ghee TOTAL across all 3 rotis
+        """.trimIndent()
+
+        // Nut butter must NOT be mistaken for cooking oil/butter
+        assertEquals(8.0, gemini.extractMaxStatedOilGrams(userPrompt) ?: -1.0, 0.01)
+
+        fun ing(name: String, grams: Double, isOil: Boolean = false) = JSONObject().apply {
+            put("name", name)
+            put("grams", grams)
+            put("isOil", isOil)
+        }
+
+        val dishes = JSONArray().apply {
+            put(JSONObject().apply {
+                put("dishName", "Maggi Masala")
+                put("portionLabel", "2 packets (140g dry)")
+                put("mealType", "lunch")
+                put("ingredients", JSONArray().apply {
+                    put(ing("maggi masala", 140.0))
+                    put(ing("extra oil", 0.0, isOil = true)) // 0g must be skipped, not coerced to 1g
+                })
+            })
+            put(JSONObject().apply {
+                put("dishName", "Boiled Eggs")
+                put("portionLabel", "3 medium")
+                put("mealType", "breakfast")
+                put("ingredients", JSONArray().apply {
+                    put(ing("boiled egg", 150.0))
+                })
+            })
+            put(JSONObject().apply {
+                put("dishName", "Fruits")
+                put("portionLabel", "2 bananas, 1 guava")
+                put("mealType", "snack")
+                put("ingredients", JSONArray().apply {
+                    put(ing("ripe banana", 200.0))
+                    put(ing("guava", 100.0))
+                })
+            })
+            put(JSONObject().apply {
+                put("dishName", "Brown Bread with Ghee & Sugar")
+                put("portionLabel", "4 slices")
+                put("mealType", "breakfast")
+                put("ingredients", JSONArray().apply {
+                    put(ing("toasted brown bread", 112.0))
+                    put(ing("desi ghee", 8.0, isOil = true))
+                    put(ing("white sugar", 10.0))
+                })
+            })
+            put(JSONObject().apply {
+                put("dishName", "Oats & Peanut Butter Shake")
+                put("portionLabel", "1 shake")
+                put("mealType", "snack")
+                put("ingredients", JSONArray().apply {
+                    put(ing("normal toned cow milk", 450.0))
+                    put(ing("dry plain saffola oats", 50.0))
+                    put(ing("creamy peanut butter", 25.0))
+                    put(ing("raw cashews", 12.0))
+                    put(ing("honey", 12.0))
+                })
+            })
+            put(JSONObject().apply {
+                put("dishName", "Anda Bhurji")
+                put("portionLabel", "2 eggs")
+                put("mealType", "dinner")
+                put("ingredients", JSONArray().apply {
+                    put(ing("whole egg raw", 100.0))
+                    put(ing("small chopped onion", 40.0))
+                    put(ing("small chopped tomato", 50.0))
+                    put(ing("cooking oil", 5.0, isOil = true))
+                })
+            })
+            put(JSONObject().apply {
+                put("dishName", "Whole Wheat Roti with Ghee")
+                put("portionLabel", "3 rotis")
+                put("mealType", "dinner")
+                put("ingredients", JSONArray().apply {
+                    put(ing("whole wheat flour", 100.0))
+                    put(ing("desi ghee", 8.0, isOil = true))
+                })
+            })
+        }
+
+        val (meals, warnings) = gemini.resolveDishesArray(dishes, "2026-12-21", MealSlot.LUNCH, userPrompt)
+        assertTrue("Unexpected warnings: $warnings", warnings.isEmpty())
+        assertEquals(7, meals.size)
+
+        val maggi = meals[0]
+        assertEquals("0g oil must be dropped", 1, maggi.ingredients.size)
+
+        val bread = meals[3]
+        assertEquals("Ghee must be pooled once (8g)", 8.0, bread.primaryOilIngredient!!.grams, 0.01)
+
+        val shake = meals[4]
+        assertEquals("STD_TONED_MILK", shake.ingredients[0].foodId)
+        assertTrue("Shake kcal=${shake.macros.kcal}", shake.macros.kcal in 680.0..735.0)
+        assertTrue("Shake fat=${shake.macros.fat}", shake.macros.fat in 32.0..36.0)
+
+        val bhurji = meals[5]
+        assertEquals("AI→DB", bhurji.originTag)
+        assertTrue("Bhurji kcal=${bhurji.macros.kcal}", bhurji.macros.kcal in 210.0..250.0)
+        assertTrue("Bhurji fat=${bhurji.macros.fat}", bhurji.macros.fat in 14.0..19.0)
+        assertTrue("Bhurji carbs=${bhurji.macros.carbs}", bhurji.macros.carbs > 0.0)
+        assertTrue("Bhurji fiber=${bhurji.macros.fiber}", bhurji.macros.fiber > 0.0)
+
+        val roti = meals[6]
+        assertEquals("Roti ghee must be pooled once (8g)", 8.0, roti.primaryOilIngredient!!.grams, 0.01)
+
+        val totalKcal = meals.sumOf { it.macros.kcal }
+        assertTrue("Total kcal=$totalKcal", totalKcal in 2770.0..2920.0)
+    }
+
+    @Test
+    fun oilSanityCheckWarnsOnGhostOilInflation() {
+        val gemini = GeminiMealParser(catalog)
+        val userPrompt = "Home-style anda bhurji: 2 medium whole eggs, 1 small chopped onion, 1 small chopped tomato, 5g (~1 tsp) cooking oil"
+        val dishes = JSONArray().apply {
+            put(JSONObject().apply {
+                put("dishName", "Anda Bhurji")
+                put("portionLabel", "2 eggs")
+                put("mealType", "dinner")
+                put("ingredients", JSONArray().apply {
+                    put(JSONObject().apply {
+                        put("name", "whole egg raw")
+                        put("grams", 100.0)
+                        put("isOil", false)
+                    })
+                    put(JSONObject().apply {
+                        put("name", "vegetable oil")
+                        put("grams", 55.0)
+                        put("isOil", true)
+                    })
+                })
+            })
+        }
+        val (_, warnings) = gemini.resolveDishesArray(dishes, "2026-12-21", MealSlot.DINNER, userPrompt)
+        assertEquals(1, warnings.size)
+        assertTrue(warnings[0].contains("55.0g"))
+        assertTrue(warnings[0].contains("5.0g"))
     }
 }

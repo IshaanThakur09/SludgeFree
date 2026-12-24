@@ -221,12 +221,16 @@ class GeminiMealParser(
                 JSONObject().apply {
                     put("model", m)
                     put("store", false)
-                    put("generation_config", JSONObject().put("thinking_level", if (photoPath != null) "low" else "minimal"))
+                    put("generation_config", JSONObject().put("thinking_level", if (photoPath != null || userText.length > 180) "low" else "minimal"))
                     put(
                         "system_instruction",
                         "You are SludgeFree, a grounded, honest AI inside a diet-tracking chat app. " +
                             "CRITICAL: Whenever you tell the user you logged, added, updated, restored, or removed a meal/oil/ingredient, you MUST emit the corresponding entry in 'dishes', 'updates', or 'deleteMealIds' in THIS exact JSON response. NEVER claim you changed the log if those arrays are empty. " +
                             "If the user says 'there was oil used', 'add oil back', or 'just assume' for an existing meal, immediately emit updates: [{mealId, newOilGrams: 5}] (1 tsp = 5g default). " +
+                            "DECOMPOSE EXPLICIT RECIPES: Whenever the user lists specific ingredients or amounts for a dish (e.g., eggs + onion + tomato + 5g oil, or a custom shake with exact ml/g), emit EVERY listed ingredient individually with its exact weight — NEVER drop vegetables (onion, tomato, etc.) and NEVER replace them with a generic composite dish. Only use default recipe ingredients when the user gives a dish name with no ingredient list. " +
+                            "POOLED QUANTITIES: When the user writes 'X g TOTAL across N slices/rotis' (e.g. '8g desi ghee TOTAL across 3 rotis', '10g white sugar TOTAL across 3 slices'), record that weight ONCE (8g, 10g) — NEVER multiply it per slice/roti. " +
+                            "EXACT WEIGHTS & OIL: Copy stated gram/ml weights verbatim (do NOT inflate 5g/1 tsp oil into 50g/55g or add veggie weights into oil). Standard unweighed defaults: 1 tsp oil/ghee=5g, 1 tbsp=15g, 1 medium egg=50g edible, 1 small onion=40g, 1 small tomato=50g. Set isOil=true ONLY for pure oils, ghee, butter, or vanaspati (never for eggs, nuts, peanut butter, milk, or veggies). " +
+                            "QUALIFIERS: Preserve nutrition qualifiers verbatim in ingredient 'name' (e.g., 'toned milk', 'double toned milk', 'skim milk', 'full cream milk', 'dry oats', 'boiled egg', 'raw egg', 'brown bread', 'white bread', 'white sugar', 'desi ghee'). Do NOT drop 'toned'/'skim'/'dry'/'boiled'. " +
                             "Never skip oil/ghee/butter/sugar when logging food; never invent calorie/macro numbers in 'reply' for logs/edits (the app computes exact totals from IFCT 2017 tables). " +
                             "English slang: 'mb' = 'my bad' (NOT marie biscuit). " +
                             "For normal chat, feelings, or venting, respond like a genuine, calm, thoughtful friend — do NOT force protein/diet/chana/milk advice into non-food conversations. " +
@@ -290,86 +294,14 @@ class GeminiMealParser(
 
                 // Parse new dishes
                 val dishesArr = parsed.optJSONArray("dishes") ?: JSONArray()
-                val meals = mutableListOf<LoggedMeal>()
-                for (i in 0 until dishesArr.length()) {
-                    val d = dishesArr.getJSONObject(i)
-                    val dishName = d.optString("dishName", "Meal Item").ifBlank { "Meal Item" }
-                    val slotStr = d.optString("mealType", "").uppercase()
-                    val slot = MealSlot.entries.firstOrNull { it.name == slotStr } ?: defaultSlot
-                    val unitLabel = d.optString("portionLabel", "1 serving").ifBlank { "1 serving" }
-                    val ingArr = d.optJSONArray("ingredients") ?: JSONArray()
-                    val loggedIngs = mutableListOf<LoggedIngredient>()
-                    var verifiedCount = 0
+                val (meals, sanityWarnings) = resolveDishesArray(dishesArr, dateKey, defaultSlot, userText)
 
-                    for (j in 0 until ingArr.length()) {
-                        val io = ingArr.getJSONObject(j)
-                        val name = io.optString("name", "").trim()
-                        val grams = io.optDouble("grams", 0.0).coerceIn(1.0, 2000.0)
-                        val isOil = io.optBoolean("isOil", false)
-                        if (name.isEmpty()) continue
-
-                        val dbHit = catalog.bestRawFoodMatch(name, minScore = 0.56)
-                        if (dbHit != null) {
-                            verifiedCount++
-                            loggedIngs.add(
-                                LoggedIngredient(
-                                    foodId = dbHit.id,
-                                    name = dbHit.name,
-                                    source = dbHit.source,
-                                    grams = FoodCatalog.round1(grams),
-                                    isOil = isOil || dbHit.group.contains("Oil", ignoreCase = true) ||
-                                        dbHit.name.equals("Ghee", ignoreCase = true),
-                                    per100 = dbHit.per100
-                                )
-                            )
-                        } else {
-                            val fbP = io.optDouble("p", 0.0).coerceIn(0.0, 100.0)
-                            val fbC = io.optDouble("c", 0.0).coerceIn(0.0, 100.0)
-                            val fbF = io.optDouble("f", 0.0).coerceIn(0.0, 100.0)
-                            val fbFib = io.optDouble("fib", 0.0).coerceIn(0.0, 80.0)
-                            val atwater = fbP * 4.0 + fbC * 4.0 + fbF * 9.0
-                            val fbKcal = io.optDouble("kcal", atwater).coerceIn(0.0, 900.0)
-                            val cleanKcal = if (fbKcal <= 0.0 || kotlin.math.abs(fbKcal - atwater) > 65.0) atwater else fbKcal
-                            loggedIngs.add(
-                                LoggedIngredient(
-                                    foodId = "AI_EST_${name.lowercase().replace(Regex("[^a-z0-9]"), "_")}",
-                                    name = name,
-                                    source = FoodSource.AI_EST,
-                                    grams = FoodCatalog.round1(grams),
-                                    isOil = isOil,
-                                    per100 = Macros(
-                                        kcal = FoodCatalog.round1(cleanKcal),
-                                        protein = FoodCatalog.round1(fbP),
-                                        carbs = FoodCatalog.round1(fbC),
-                                        fat = FoodCatalog.round1(fbF),
-                                        fiber = FoodCatalog.round1(fbFib)
-                                    )
-                                )
-                            )
-                        }
-                    }
-
-                    if (loggedIngs.isNotEmpty()) {
-                        val origin = when {
-                            verifiedCount == loggedIngs.size -> "AI→DB"
-                            verifiedCount > 0 -> "AI→DB+"
-                            else -> "AI Est."
-                        }
-                        meals.add(
-                            LoggedMeal(
-                                dateKey = dateKey,
-                                name = dishName,
-                                mealSlot = slot,
-                                servings = 1.0,
-                                unitLabel = unitLabel,
-                                originTag = origin,
-                                ingredients = loggedIngs
-                            )
-                        )
-                    }
+                val baseReply = parsed.optString("reply", "").trim()
+                val reply = if (sanityWarnings.isEmpty()) baseReply else {
+                    listOf(baseReply, sanityWarnings.joinToString("\n"))
+                        .filter { it.isNotBlank() }
+                        .joinToString("\n")
                 }
-
-                val reply = parsed.optString("reply", "").trim()
                 if (meals.isEmpty() && actions.isEmpty() && reply.isBlank()) {
                     AiParseResult.Failure("No response or food items detected.")
                 } else {
@@ -381,6 +313,129 @@ class GeminiMealParser(
         } catch (e: Exception) {
             AiParseResult.Failure(e.message ?: "Network or parsing error")
         }
+    }
+
+    internal fun resolveDishesArray(
+        dishesArr: JSONArray,
+        dateKey: String,
+        defaultSlot: MealSlot,
+        userText: String = ""
+    ): Pair<List<LoggedMeal>, List<String>> {
+        val maxStatedOilG = extractMaxStatedOilGrams(userText)
+        val meals = mutableListOf<LoggedMeal>()
+        val warnings = mutableListOf<String>()
+
+        for (i in 0 until dishesArr.length()) {
+            val d = dishesArr.getJSONObject(i)
+            val dishName = d.optString("dishName", "Meal Item").ifBlank { "Meal Item" }
+            val slotStr = d.optString("mealType", "").uppercase()
+            val slot = MealSlot.entries.firstOrNull { it.name == slotStr } ?: defaultSlot
+            val unitLabel = d.optString("portionLabel", "1 serving").ifBlank { "1 serving" }
+            val ingArr = d.optJSONArray("ingredients") ?: JSONArray()
+            val loggedIngs = mutableListOf<LoggedIngredient>()
+            var verifiedCount = 0
+
+            for (j in 0 until ingArr.length()) {
+                val io = ingArr.getJSONObject(j)
+                val name = io.optString("name", "").trim()
+                val rawGrams = io.optDouble("grams", 0.0)
+                if (name.isEmpty() || !rawGrams.isFinite() || rawGrams <= 0.0) continue
+                val grams = rawGrams.coerceIn(0.5, 2000.0)
+                val isOil = io.optBoolean("isOil", false)
+
+                val dbHit = catalog.bestRawFoodMatch(name, minScore = 0.56)
+                if (dbHit != null) {
+                    verifiedCount++
+                    val looksLikePureFat = isOil && dbHit.per100.fat >= 75.0 ||
+                        dbHit.group.contains("Oil", ignoreCase = true) ||
+                        dbHit.name.equals("Ghee", ignoreCase = true)
+                    loggedIngs.add(
+                        LoggedIngredient(
+                            foodId = dbHit.id,
+                            name = dbHit.name,
+                            source = dbHit.source,
+                            grams = FoodCatalog.round1(grams),
+                            isOil = looksLikePureFat,
+                            per100 = dbHit.per100
+                        )
+                    )
+                } else {
+                    val fbP = io.optDouble("p", 0.0).coerceIn(0.0, 100.0)
+                    val fbC = io.optDouble("c", 0.0).coerceIn(0.0, 100.0)
+                    val fbF = io.optDouble("f", 0.0).coerceIn(0.0, 100.0)
+                    val fbFib = io.optDouble("fib", 0.0).coerceIn(0.0, 80.0)
+                    val atwater = fbP * 4.0 + fbC * 4.0 + fbF * 9.0
+                    val fbKcal = io.optDouble("kcal", atwater).coerceIn(0.0, 900.0)
+                    val cleanKcal = if (fbKcal <= 0.0 || kotlin.math.abs(fbKcal - atwater) > 35.0) atwater else fbKcal
+                    loggedIngs.add(
+                        LoggedIngredient(
+                            foodId = "AI_EST_${name.lowercase().replace(Regex("[^a-z0-9]"), "_")}",
+                            name = name,
+                            source = FoodSource.AI_EST,
+                            grams = FoodCatalog.round1(grams),
+                            isOil = isOil && fbF >= 75.0,
+                            per100 = Macros(
+                                kcal = FoodCatalog.round1(cleanKcal),
+                                protein = FoodCatalog.round1(fbP),
+                                carbs = FoodCatalog.round1(fbC),
+                                fat = FoodCatalog.round1(fbF),
+                                fiber = FoodCatalog.round1(fbFib)
+                            )
+                        )
+                    )
+                }
+            }
+
+            if (loggedIngs.isNotEmpty()) {
+                val oilTotal = loggedIngs.filter { it.isOil }.sumOf { it.grams }
+                if (maxStatedOilG != null && oilTotal > maxStatedOilG * 2.0 && oilTotal >= 20.0) {
+                    warnings.add(
+                        "Check oil/ghee on \"$dishName\": AI logged ${FoodCatalog.round1(oilTotal)}g fat, but your message only mentions up to ${FoodCatalog.round1(maxStatedOilG)}g. Tap Edit to adjust."
+                    )
+                }
+                val origin = when {
+                    verifiedCount == loggedIngs.size -> "AI→DB"
+                    verifiedCount > 0 -> "AI→DB+"
+                    else -> "AI Est."
+                }
+                meals.add(
+                    LoggedMeal(
+                        dateKey = dateKey,
+                        name = dishName,
+                        mealSlot = slot,
+                        servings = 1.0,
+                        unitLabel = unitLabel,
+                        originTag = origin,
+                        ingredients = loggedIngs
+                    )
+                )
+            }
+        }
+        return meals to warnings
+    }
+
+    internal fun extractMaxStatedOilGrams(userText: String): Double? {
+        if (userText.isBlank()) return null
+        val lower = userText.lowercase()
+        val found = mutableListOf<Double>()
+        // Match "<num> g/tsp/tbsp (optional parenthetical) (optional words) oil/ghee/butter", skipping nut butters
+        val rx = Regex("""(\d+(?:\.\d+)?)\s*(g|gm|gms|gram|grams|ml|tsp|teaspoon|tbsp|tablespoon)?\s+(?:\([^)]*\)\s*)?(?:[a-z]+\s+){0,2}(oil|ghee|butter|tel|makkhan)\b""")
+        for (m in rx.findAll(lower)) {
+            val matchText = m.value
+            if (Regex("""\b(peanut|almond|cashew|hazelnut|walnut|sesame|seed|nut|cocoa|shea)\s+butter\b""").containsMatchIn(matchText)) {
+                continue
+            }
+            val qty = m.groupValues[1].toDoubleOrNull() ?: continue
+            val unit = m.groupValues[2]
+            val grams = when {
+                unit.startsWith("tbsp") || unit.startsWith("tablespoon") -> qty * 15.0
+                unit.startsWith("tsp") || unit.startsWith("teaspoon") -> qty * 5.0
+                unit in setOf("g", "gm", "gms", "gram", "grams", "ml") -> qty
+                else -> continue
+            }
+            if (grams > 0.0) found.add(grams)
+        }
+        return found.maxOrNull()
     }
 
     private fun runQuickChat(apiKey: String, model: String, userText: String, contextSummary: String): AiParseResult {

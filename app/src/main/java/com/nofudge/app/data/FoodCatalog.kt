@@ -109,7 +109,7 @@ class FoodCatalog(
 
     /** Used by Gemini breakdown resolver: always prefers verified raw foods (IFCT/Std/Custom). */
     fun bestRawFoodMatch(query: String, minScore: Double = 0.55): FoodItem? {
-        val q = normalize(query)
+        val q = stripPrepDescriptors(normalize(query))
         if (q.length < 2) return null
         val qTokens = q.split(" ").filter { it.isNotEmpty() }
         var best: FoodItem? = null
@@ -137,16 +137,28 @@ class FoodCatalog(
             entry.aliases.forEach { add(normalize(it)) }
         }.filter { it.isNotEmpty() }
 
+        val group = when (entry) {
+            is CatalogEntry.SingleFood -> entry.item.group
+            is CatalogEntry.Recipe -> entry.def.category
+        }
         var best = 0.0
         for (cand in names) {
             val s = similarity(q, qTokens, cand)
             if (s > best) best = s
         }
         if (best <= 0.0) return 0.0
-        return best + sourceBoost
+        val qAdj = qualifierAdjustment(q, qTokens, normalize(entry.name), group)
+        val total = best + sourceBoost + qAdj
+        return if (total > 0.0) total else 0.0
     }
 
     private fun scoreRawFood(q: String, qTokens: List<String>, item: FoodItem): Double {
+        // Don't silently collapse a composite dish name (e.g. "egg bhurji") into a single raw ingredient
+        if ("bhurji" in qTokens && !item.name.contains("bhurji", ignoreCase = true) &&
+            item.aliases.none { it.contains("bhurji", ignoreCase = true) }
+        ) {
+            return 0.0
+        }
         val boost = when (item.source) {
             FoodSource.CUSTOM -> 0.05
             FoodSource.IFCT -> 0.03
@@ -162,7 +174,113 @@ class FoodCatalog(
             val s = similarity(q, qTokens, cand)
             if (s > best) best = s
         }
-        return if (best > 0.0) best + boost else 0.0
+        if (best <= 0.0) return 0.0
+        val qAdj = qualifierAdjustment(q, qTokens, normalize(item.name), item.group, item.aliases)
+        val total = best + boost + qAdj
+        return if (total > 0.0) total else 0.0
+    }
+
+    /**
+     * Prioritizes explicit nutrition/state qualifiers (toned/low-fat/skim vs whole/full-cream milk,
+     * bread type, egg state/part, dry vs cooked) so source boosts never override user intent.
+     */
+    private fun qualifierAdjustment(
+        q: String,
+        qTokens: List<String>,
+        candName: String,
+        group: String,
+        aliases: List<String> = emptyList()
+    ): Double {
+        var adj = 0.0
+        val candMeta = buildString {
+            append(candName)
+            aliases.forEach { append(' ').append(normalize(it)) }
+        }
+        val candTokens = candMeta.split(" ").filter { it.isNotEmpty() }.toSet()
+        val isDairy = group.contains("Milk", ignoreCase = true) ||
+            "milk" in candTokens || "doodh" in candTokens || "curd" in candTokens || "dahi" in candTokens
+
+        if (isDairy && ("milk" in qTokens || "doodh" in qTokens || "curd" in qTokens || "dahi" in qTokens)) {
+            val wantsSkim = "skim" in qTokens || "skimmed" in qTokens || "nonfat" in qTokens ||
+                q.contains("double toned") || q.contains("fat free")
+            val wantsToned = !wantsSkim && ("toned" in qTokens || q.contains("low fat"))
+            val wantsFullFat = q.contains("full cream") || "buffalo" in qTokens ||
+                ("whole" in qTokens && !wantsToned && !wantsSkim)
+
+            val candIsSkim = "skim" in candTokens || "skimmed" in candTokens
+            val candIsToned = "toned" in candTokens || candName.contains("3 fat")
+            val candIsWholeOrFull = candName.contains("whole") || candMeta.contains("full cream") || "buffalo" in candTokens
+
+            when {
+                wantsSkim -> {
+                    adj += when {
+                        candIsSkim -> 0.22
+                        candIsToned -> 0.04
+                        candIsWholeOrFull -> -0.35
+                        else -> 0.0
+                    }
+                }
+                wantsToned -> {
+                    adj += when {
+                        candIsToned && !candIsSkim -> 0.22
+                        candIsSkim -> -0.05
+                        candIsWholeOrFull -> -0.35
+                        else -> 0.0
+                    }
+                }
+                wantsFullFat -> {
+                    adj += when {
+                        candIsWholeOrFull -> 0.14
+                        candIsSkim || candIsToned -> -0.30
+                        else -> 0.0
+                    }
+                }
+            }
+        }
+
+        // Bread variant qualifiers
+        if ("bread" in qTokens && "bread" in candTokens) {
+            when {
+                "white" in qTokens -> adj += if ("white" in candTokens) 0.12 else -0.20
+                "brown" in qTokens || q.contains("whole wheat") || "atta" in qTokens -> {
+                    adj += if ("brown" in candTokens || candName.contains("whole wheat")) 0.12 else -0.20
+                }
+                "multigrain" in qTokens -> adj += if ("multigrain" in candTokens) 0.12 else -0.20
+            }
+        }
+
+        // Egg part / cooking state qualifiers
+        if (("egg" in qTokens || "eggs" in qTokens || "anda" in qTokens || "ande" in qTokens) &&
+            ("egg" in candTokens || group.contains("Egg", ignoreCase = true))
+        ) {
+            when {
+                "white" in qTokens || "whites" in qTokens -> adj += if ("white" in candName) 0.18 else -0.25
+                "yolk" in qTokens -> adj += if ("yolk" in candName) 0.18 else -0.25
+                "whole" in qTokens -> if ("white" in candName || "yolk" in candName) adj -= 0.25
+            }
+            if ("boiled" in qTokens && "raw" in candName) adj -= 0.18
+            if ("raw" in qTokens && "boiled" in candName) adj -= 0.18
+            if ("boiled" in qTokens && "boiled" in candName) adj += 0.10
+            if ("raw" in qTokens && "raw" in candName) adj += 0.10
+        }
+
+        // Dry vs cooked qualifiers (oats, rice, dal, etc.)
+        val candIsDry = "dry" in candName || "raw" in candName
+        val candIsCooked = "cooked" in candName || "steamed" in candName || "boiled" in candName
+        if (("dry" in qTokens || "uncooked" in qTokens) && candIsCooked && !candIsDry) adj -= 0.22
+        if (("cooked" in qTokens || "steamed" in qTokens) && candIsDry && !candIsCooked) adj -= 0.22
+
+        return adj
+    }
+
+    private fun stripPrepDescriptors(normalized: String): String {
+        val stripped = normalized.split(" ")
+            .filter {
+                it.isNotEmpty() && it !in PREP_DESCRIPTORS
+            }
+            .joinToString(" ")
+            .trim()
+        return stripped.ifEmpty { normalized }
     }
 
     private fun similarity(q: String, qTokens: List<String>, cand: String): Double {
@@ -191,7 +309,7 @@ class FoodCatalog(
                     qt + "s" == ct || ct + "s" == qt -> 0.95
                     qt.length >= 3 && ct.startsWith(qt) -> 0.78
                     qt.length >= 4 && ct.length >= 4 && levenshtein(qt, ct) <= 1 -> 0.84
-                    qt.length >= 6 && ct.length >= 6 && levenshtein(qt, ct) <= 2 -> 0.72
+                    qt.length >= 8 && ct.length >= 8 && levenshtein(qt, ct) <= 2 -> 0.72
                     else -> 0.0
                 }
                 if (ts > tokenBest) tokenBest = ts
@@ -214,6 +332,12 @@ class FoodCatalog(
     }
 
     companion object {
+        private val PREP_DESCRIPTORS = setOf(
+            "chopped", "diced", "sliced", "minced", "grated", "crushed", "mashed",
+            "finely", "roughly", "fresh", "normal", "regular", "standard",
+            "creamy", "crunchy", "smooth", "toasted", "homemade", "home", "style", "extra"
+        )
+
         fun fromAssets(
             context: Context,
             customFoods: List<FoodItem> = emptyList(),
