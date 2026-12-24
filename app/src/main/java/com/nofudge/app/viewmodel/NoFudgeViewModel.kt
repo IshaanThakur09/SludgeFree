@@ -18,6 +18,7 @@ import com.nofudge.app.data.FoodCatalog
 import com.nofudge.app.data.FoodItem
 import com.nofudge.app.data.FoodSource
 import com.nofudge.app.data.GeminiMealParser
+import com.nofudge.app.data.HapticSettings
 import com.nofudge.app.data.LoggedIngredient
 import com.nofudge.app.data.LoggedMeal
 import com.nofudge.app.data.Macros
@@ -59,6 +60,7 @@ data class NoFudgeUiState(
     val aiSettings: AiSettings = AiSettings(),
     val aiUsage: AiUsageSnapshot = AiUsageSnapshot(),
     val themeMode: ThemeMode = ThemeMode.DARK,
+    val hapticSettings: HapticSettings = HapticSettings(),
     val isAiBusy: Boolean = false,
     val pendingPhotoPath: String? = null,
     val searchQuery: String = "",
@@ -92,12 +94,14 @@ class NoFudgeViewModel(application: Application) : AndroidViewModel(application)
         val targets = store.loadTargets()
         val ai = store.loadAiSettings()
         val theme = store.loadThemeMode()
+        val haptics = store.loadHapticSettings()
         _state.update {
             it.copy(
                 targets = targets,
                 aiSettings = ai,
                 aiUsage = store.loadAiUsage(),
                 themeMode = theme,
+                hapticSettings = haptics,
                 catalogStats = buildCatalogStats()
             )
         }
@@ -912,6 +916,11 @@ class NoFudgeViewModel(application: Application) : AndroidViewModel(application)
     fun setThemeMode(mode: ThemeMode) {
         store.saveThemeMode(mode)
         _state.update { it.copy(themeMode = mode) }
+    }
+
+    fun setHapticSettings(settings: HapticSettings) {
+        store.saveHapticSettings(settings)
+        _state.update { it.copy(hapticSettings = settings) }
     }
 
     fun clearSelectedDate() {

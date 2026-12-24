@@ -73,6 +73,20 @@ class SettingsStore(context: Context) {
         prefs.edit().putString("theme_mode", mode.name).apply()
     }
 
+    fun loadHapticSettings(): HapticSettings {
+        val enabled = prefs.getBoolean("haptics_enabled", true)
+        val raw = prefs.getString("haptics_intensity", HapticIntensity.MEDIUM.name) ?: HapticIntensity.MEDIUM.name
+        val intensity = HapticIntensity.entries.firstOrNull { it.name == raw } ?: HapticIntensity.MEDIUM
+        return HapticSettings(enabled = enabled, intensity = intensity)
+    }
+
+    fun saveHapticSettings(settings: HapticSettings) {
+        prefs.edit()
+            .putBoolean("haptics_enabled", settings.enabled)
+            .putString("haptics_intensity", settings.intensity.name)
+            .apply()
+    }
+
     fun recordAiCall(
         model: String,
         tokens: Long,

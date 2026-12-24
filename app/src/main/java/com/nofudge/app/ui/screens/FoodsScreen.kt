@@ -58,6 +58,7 @@ import com.nofudge.app.data.FoodSource
 import com.nofudge.app.data.MealSlot
 import com.nofudge.app.domain.LocalMealParser
 import com.nofudge.app.ui.components.SourceLabel
+import com.nofudge.app.ui.theme.LocalAppHaptics
 import com.nofudge.app.ui.theme.LocalNoFudgeColors
 import com.nofudge.app.viewmodel.NoFudgeUiState
 import java.time.LocalTime
@@ -75,6 +76,7 @@ fun FoodsScreen(
     onUpdateCustomAliases: (CatalogEntry, String) -> Unit
 ) {
     val c = LocalNoFudgeColors.current
+    val haptics = LocalAppHaptics.current
     var selectedEntry by remember { mutableStateOf<CatalogEntry?>(null) }
     var editingAliasEntry by remember { mutableStateOf<CatalogEntry?>(null) }
     var showCreateDialog by remember { mutableStateOf(false) }
@@ -164,7 +166,10 @@ fun FoodsScreen(
                 listOf("All", "Dishes", "IFCT Raw", "Pantry", "My Saved").forEach { f ->
                     val active = state.foodFilter == f
                     Column(
-                        modifier = Modifier.clickable { onFilterChange(f) },
+                        modifier = Modifier.clickable {
+                            if (!active) haptics.tick()
+                            onFilterChange(f)
+                        },
                         horizontalAlignment = Alignment.CenterHorizontally
                     ) {
                         Text(
@@ -273,13 +278,19 @@ fun FoodsScreen(
                             )
                             if (entry.source == FoodSource.CUSTOM) {
                                 IconButton(
-                                    onClick = { editingAliasEntry = entry },
+                                    onClick = {
+                                        haptics.tick()
+                                        editingAliasEntry = entry
+                                    },
                                     modifier = Modifier.size(28.dp)
                                 ) {
                                     Icon(Icons.Outlined.Edit, contentDescription = "Edit aliases", tint = c.textSecondary, modifier = Modifier.size(15.dp))
                                 }
                                 IconButton(
-                                    onClick = { onDeleteCustom(entry.id) },
+                                    onClick = {
+                                        haptics.warn()
+                                        onDeleteCustom(entry.id)
+                                    },
                                     modifier = Modifier.size(28.dp)
                                 ) {
                                     Icon(Icons.Outlined.DeleteOutline, contentDescription = "Delete", tint = c.textSecondary, modifier = Modifier.size(16.dp))
@@ -299,6 +310,7 @@ fun FoodsScreen(
             catalog = catalog,
             onDismiss = { selectedEntry = null },
             onConfirm = { amount, slot ->
+                haptics.confirm()
                 onLogEntry(entry, amount, slot)
                 selectedEntry = null
             }
@@ -310,6 +322,7 @@ fun FoodsScreen(
             entry = entry,
             onDismiss = { editingAliasEntry = null },
             onSave = { raw ->
+                if (raw.isBlank()) haptics.warn() else haptics.confirm()
                 onUpdateCustomAliases(entry, raw)
                 editingAliasEntry = null
             }
@@ -320,6 +333,7 @@ fun FoodsScreen(
         CreateCustomFoodDialog(
             onDismiss = { showCreateDialog = false },
             onSave = { name, unit, g, kcal, p, carb, fat, fib ->
+                haptics.confirm()
                 onCreateCustom(name, unit, g, kcal, p, carb, fat, fib)
                 showCreateDialog = false
             }

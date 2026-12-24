@@ -202,6 +202,25 @@ enum class ThemeMode(val label: String) {
     DARK("Dark")
 }
 
+enum class HapticIntensity(
+    val label: String,
+    val tickMs: Long,
+    val tickAmp: Int,
+    val confirmMs: Long,
+    val confirmAmp: Int,
+    val heavyMs: Long,
+    val heavyAmp: Int
+) {
+    LIGHT("Light", 8L, 85, 14L, 130, 20L, 175),
+    MEDIUM("Medium", 12L, 145, 22L, 210, 30L, 235),
+    STRONG("Strong", 18L, 210, 30L, 255, 42L, 255)
+}
+
+data class HapticSettings(
+    val enabled: Boolean = true,
+    val intensity: HapticIntensity = HapticIntensity.MEDIUM
+)
+
 data class AiSettings(
     val apiKey: String = "",
     val model: String = "gemini-3.5-flash-lite",

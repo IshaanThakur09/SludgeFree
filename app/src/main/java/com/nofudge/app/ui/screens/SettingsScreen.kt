@@ -30,6 +30,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -52,7 +53,10 @@ import androidx.compose.ui.unit.sp
 import com.nofudge.app.data.AiSettings
 import com.nofudge.app.data.CalorieGoal
 import com.nofudge.app.data.DailyTargets
+import com.nofudge.app.data.HapticIntensity
+import com.nofudge.app.data.HapticSettings
 import com.nofudge.app.data.ThemeMode
+import com.nofudge.app.ui.theme.LocalAppHaptics
 import com.nofudge.app.ui.theme.LocalNoFudgeColors
 import com.nofudge.app.viewmodel.NoFudgeUiState
 import java.time.Duration
@@ -69,9 +73,11 @@ fun SettingsScreen(
     onResetUsage: () -> Unit,
     onSaveAiLimits: (Int, Int) -> Unit,
     onThemeChange: (ThemeMode) -> Unit,
+    onHapticsChange: (HapticSettings) -> Unit,
     onClearAll: () -> Unit
 ) {
     val c = LocalNoFudgeColors.current
+    val haptics = LocalAppHaptics.current
     val context = LocalContext.current
     var showLimitsDialog by remember { mutableStateOf(false) }
 
@@ -158,13 +164,13 @@ fun SettingsScreen(
                     Text("Targets", style = MaterialTheme.typography.titleMedium, color = c.textPrimary)
                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         TextPreset("Cut", selectedGoal == CalorieGoal.CUT) {
-                            selectedGoal = CalorieGoal.CUT; kcal = "1700"; protein = "130"; carbs = "165"; fat = "55"; fiber = "30"
+                            haptics.tick(); selectedGoal = CalorieGoal.CUT; kcal = "1700"; protein = "130"; carbs = "165"; fat = "55"; fiber = "30"
                         }
                         TextPreset("Maintain", selectedGoal == CalorieGoal.MAINTAIN) {
-                            selectedGoal = CalorieGoal.MAINTAIN; kcal = "2100"; protein = "130"; carbs = "240"; fat = "68"; fiber = "30"
+                            haptics.tick(); selectedGoal = CalorieGoal.MAINTAIN; kcal = "2100"; protein = "130"; carbs = "240"; fat = "68"; fiber = "30"
                         }
                         TextPreset("Bulk", selectedGoal == CalorieGoal.BULK) {
-                            selectedGoal = CalorieGoal.BULK; kcal = "2600"; protein = "150"; carbs = "320"; fat = "78"; fiber = "35"
+                            haptics.tick(); selectedGoal = CalorieGoal.BULK; kcal = "2600"; protein = "150"; carbs = "320"; fat = "78"; fiber = "35"
                         }
                     }
                 }
@@ -182,6 +188,7 @@ fun SettingsScreen(
                 CompactNumField("Fiber g", fiber, { fiber = it }, Modifier.fillMaxWidth())
                 Spacer(Modifier.height(12.dp))
                 PrimaryButton("Save targets", Modifier.fillMaxWidth()) {
+                    haptics.confirm()
                     onSaveTargets(
                         DailyTargets(
                             kcal = kcal.toIntOrNull()?.coerceIn(800, 6000) ?: 2000,
@@ -303,7 +310,10 @@ fun SettingsScreen(
                                 .weight(1f)
                                 .clip(RoundedCornerShape(7.dp))
                                 .background(if (active) c.card else Color.Transparent)
-                                .clickable { onThemeChange(mode) }
+                                .clickable {
+                                    if (!active) haptics.tick()
+                                    onThemeChange(mode)
+                                }
                                 .padding(vertical = 8.dp),
                             contentAlignment = Alignment.Center
                         ) {
@@ -312,6 +322,71 @@ fun SettingsScreen(
                                 style = MaterialTheme.typography.labelMedium,
                                 color = if (active) c.textPrimary else c.textSecondary
                             )
+                        }
+                    }
+                }
+            }
+        }
+
+        // Haptics
+        item {
+            val hs = state.hapticSettings
+            GroupCard {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Haptics", style = MaterialTheme.typography.titleMedium, color = c.textPrimary)
+                        Text(
+                            "Subtle pulses on actions (silent while typing)",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = c.textSecondary
+                        )
+                    }
+                    Switch(
+                        checked = hs.enabled,
+                        onCheckedChange = { enabled ->
+                            onHapticsChange(hs.copy(enabled = enabled))
+                            if (enabled) haptics.confirm(hs.intensity)
+                        },
+                        colors = SwitchDefaults.colors(
+                            checkedTrackColor = c.accent,
+                            checkedThumbColor = c.canvas
+                        )
+                    )
+                }
+                if (hs.enabled) {
+                    Spacer(Modifier.height(10.dp))
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(9.dp))
+                            .background(c.cardMuted)
+                            .padding(3.dp)
+                    ) {
+                        HapticIntensity.entries.forEach { lvl ->
+                            val active = hs.intensity == lvl
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clip(RoundedCornerShape(7.dp))
+                                    .background(if (active) c.card else Color.Transparent)
+                                    .clickable {
+                                        onHapticsChange(hs.copy(intensity = lvl))
+                                        haptics.confirm(lvl)
+                                    }
+                                    .padding(vertical = 8.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = lvl.label,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = if (active) c.accent else c.textSecondary,
+                                    fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal
+                                )
+                            }
                         }
                     }
                 }
@@ -335,7 +410,10 @@ fun SettingsScreen(
                     text = "Clear all meal & chat logs",
                     style = MaterialTheme.typography.labelMedium,
                     color = c.danger,
-                    modifier = Modifier.clickable { confirmClear = true }
+                    modifier = Modifier.clickable {
+                        haptics.warn()
+                        confirmClear = true
+                    }
                 )
             }
         }

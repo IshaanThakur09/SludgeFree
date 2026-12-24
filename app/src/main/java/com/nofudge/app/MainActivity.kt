@@ -30,11 +30,13 @@ import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -44,6 +46,8 @@ import com.nofudge.app.ui.screens.ChatScreen
 import com.nofudge.app.ui.screens.FoodsScreen
 import com.nofudge.app.ui.screens.HistoryScreen
 import com.nofudge.app.ui.screens.SettingsScreen
+import com.nofudge.app.ui.theme.AppHaptics
+import com.nofudge.app.ui.theme.LocalAppHaptics
 import com.nofudge.app.ui.theme.NoFudgeTheme
 import com.nofudge.app.ui.theme.LocalNoFudgeColors
 import com.nofudge.app.viewmodel.AppTab
@@ -72,7 +76,13 @@ private fun NoFudgeRoot(vm: NoFudgeViewModel) {
         }
     }
 
+    val context = LocalContext.current
+    val haptics = remember(context, state.hapticSettings) {
+        AppHaptics(context, state.hapticSettings)
+    }
+
     NoFudgeTheme(mode = state.themeMode) {
+        CompositionLocalProvider(LocalAppHaptics provides haptics) {
         val c = LocalNoFudgeColors.current
         Scaffold(
             modifier = Modifier
@@ -110,7 +120,10 @@ private fun NoFudgeRoot(vm: NoFudgeViewModel) {
                                     .clickable(
                                         interactionSource = remember { MutableInteractionSource() },
                                         indication = null
-                                    ) { vm.selectTab(tab) }
+                                    ) {
+                                        if (!active) haptics.tick()
+                                        vm.selectTab(tab)
+                                    }
                                     .padding(vertical = 6.dp),
                                 horizontalAlignment = Alignment.CenterHorizontally,
                                 verticalArrangement = Arrangement.spacedBy(2.dp)
@@ -183,10 +196,12 @@ private fun NoFudgeRoot(vm: NoFudgeViewModel) {
                         onResetUsage = vm::resetAiUsageToday,
                         onSaveAiLimits = vm::saveAiLimits,
                         onThemeChange = vm::setThemeMode,
+                        onHapticsChange = vm::setHapticSettings,
                         onClearAll = vm::clearAllLogs
                     )
                 }
             }
+        }
         }
     }
 }

@@ -2,8 +2,6 @@ package com.nofudge.app.ui.screens
 
 import android.graphics.BitmapFactory
 import android.net.Uri
-import android.os.Build
-import android.view.HapticFeedbackConstants
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -87,7 +85,6 @@ import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
@@ -103,6 +100,7 @@ import com.nofudge.app.data.MealSlot
 import com.nofudge.app.data.MealTemplateRef
 import com.nofudge.app.ui.components.DailyMacroStrip
 import com.nofudge.app.ui.components.MealLogCard
+import com.nofudge.app.ui.theme.LocalAppHaptics
 import com.nofudge.app.ui.theme.LocalNoFudgeColors
 import com.nofudge.app.viewmodel.NoFudgeUiState
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -140,7 +138,7 @@ fun ChatScreen(
     var showClearDialog by remember { mutableStateOf(false) }
     val listState = rememberLazyListState()
     val quickListState = rememberLazyListState()
-    val view = LocalView.current
+    val haptics = LocalAppHaptics.current
     val scope = rememberCoroutineScope()
 
     val photoPicker = rememberLauncherForActivityResult(
@@ -233,6 +231,7 @@ fun ChatScreen(
                                         { Icon(Icons.Outlined.Check, contentDescription = null, tint = c.accent, modifier = Modifier.size(15.dp)) }
                                     } else null,
                                     onClick = {
+                                        haptics.tick()
                                         onSelectModel(id)
                                         showModelMenu = false
                                     }
@@ -251,7 +250,7 @@ fun ChatScreen(
             }
 
             Row(verticalAlignment = Alignment.CenterVertically) {
-                IconButton(onClick = { onChangeDate(-1) }, modifier = Modifier.size(30.dp)) {
+                IconButton(onClick = { haptics.tick(); onChangeDate(-1) }, modifier = Modifier.size(30.dp)) {
                     Icon(Icons.Outlined.ChevronLeft, contentDescription = "Previous day", tint = c.textSecondary, modifier = Modifier.size(18.dp))
                 }
                 Text(
@@ -260,11 +259,11 @@ fun ChatScreen(
                     color = c.textPrimary,
                     modifier = Modifier
                         .clip(RoundedCornerShape(6.dp))
-                        .clickable { showDatePicker = true }
+                        .clickable { haptics.tick(); showDatePicker = true }
                         .padding(horizontal = 6.dp, vertical = 4.dp)
                 )
                 IconButton(
-                    onClick = { onChangeDate(1) },
+                    onClick = { haptics.tick(); onChangeDate(1) },
                     enabled = state.selectedDate.isBefore(today),
                     modifier = Modifier.size(30.dp)
                 ) {
@@ -312,6 +311,7 @@ fun ChatScreen(
                 confirmButton = {
                     TextButton(
                         onClick = {
+                            haptics.warn()
                             onClearDay()
                             showClearDialog = false
                         }
@@ -421,7 +421,7 @@ fun ChatScreen(
                 .distinctUntilChanged()
                 .collect {
                     if (quickListState.isScrollInProgress) {
-                        view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                        haptics.tick()
                     }
                 }
         }
@@ -540,7 +540,7 @@ fun ChatScreen(
                             .align(Alignment.BottomEnd)
                             .padding(end = 12.dp, bottom = 10.dp)
                             .clickable {
-                                view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                                haptics.tick()
                                 isQuickCollapsed = false
                             }
                     ) {
@@ -600,12 +600,7 @@ fun ChatScreen(
                                     modifier = Modifier
                                         .widthIn(max = 220.dp)
                                         .clickable {
-                                            val haptic = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                                                HapticFeedbackConstants.CONFIRM
-                                            } else {
-                                                HapticFeedbackConstants.KEYBOARD_TAP
-                                            }
-                                            view.performHapticFeedback(haptic)
+                                            haptics.confirm()
                                             onQuickLogTemplate(tmpl)
                                         }
                                 ) {
@@ -662,7 +657,7 @@ fun ChatScreen(
                             modifier = Modifier
                                 .clip(RoundedCornerShape(99.dp))
                                 .clickable {
-                                    view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                                    haptics.tick()
                                     scope.launch {
                                         if (isQuickScrolled) {
                                             quickListState.animateScrollToItem(0)
@@ -736,6 +731,7 @@ fun ChatScreen(
                 ) {
                     IconButton(
                         onClick = {
+                            haptics.tick()
                             photoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
                         },
                         modifier = Modifier.size(34.dp)
@@ -787,6 +783,7 @@ fun ChatScreen(
                             .clip(CircleShape)
                             .background(if (canSend) c.textPrimary else c.cardMuted)
                             .clickable(enabled = canSend) {
+                                haptics.confirm()
                                 onSend(input, false)
                                 input = ""
                             },

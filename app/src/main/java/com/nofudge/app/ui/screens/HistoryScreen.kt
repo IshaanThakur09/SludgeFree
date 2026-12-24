@@ -34,6 +34,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.nofudge.app.data.DailySummary
 import com.nofudge.app.domain.LocalMealParser
+import com.nofudge.app.ui.theme.LocalAppHaptics
 import com.nofudge.app.ui.theme.LocalNoFudgeColors
 import com.nofudge.app.viewmodel.NoFudgeUiState
 import java.time.LocalDate
@@ -48,6 +49,7 @@ fun HistoryScreen(
     onBuildJson: () -> String
 ) {
     val c = LocalNoFudgeColors.current
+    val haptics = LocalAppHaptics.current
     val context = LocalContext.current
     val last7 = state.historySummaries.take(7)
     val activeDays = last7.filter { it.mealCount > 0 }
@@ -75,6 +77,7 @@ fun HistoryScreen(
                         style = MaterialTheme.typography.labelMedium,
                         color = c.textSecondary,
                         modifier = Modifier.clickable {
+                            haptics.confirm()
                             context.startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).apply {
                                 type = "text/csv"
                                 putExtra(Intent.EXTRA_SUBJECT, "SludgeFree Export CSV")
@@ -87,6 +90,7 @@ fun HistoryScreen(
                         style = MaterialTheme.typography.labelMedium,
                         color = c.textSecondary,
                         modifier = Modifier.clickable {
+                            haptics.confirm()
                             context.startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).apply {
                                 type = "application/json"
                                 putExtra(Intent.EXTRA_SUBJECT, "SludgeFree Export JSON")
@@ -155,7 +159,10 @@ fun HistoryScreen(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clickable(enabled = date != null) { date?.let(onJumpToDate) }
+                    .clickable(enabled = date != null) {
+                        haptics.tick()
+                        date?.let(onJumpToDate)
+                    }
             ) {
                 Row(
                     modifier = Modifier

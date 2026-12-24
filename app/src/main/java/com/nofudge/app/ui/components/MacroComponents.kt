@@ -51,6 +51,7 @@ import com.nofudge.app.data.LoggedMeal
 import com.nofudge.app.data.Macros
 import com.nofudge.app.data.MealSlot
 import com.nofudge.app.domain.LocalMealParser
+import com.nofudge.app.ui.theme.LocalAppHaptics
 import com.nofudge.app.ui.theme.LocalNoFudgeColors
 import kotlin.math.roundToInt
 
@@ -217,13 +218,17 @@ fun MealLogCard(
     onDelete: (Long) -> Unit
 ) {
     val c = LocalNoFudgeColors.current
+    val haptics = LocalAppHaptics.current
     val mac = meal.macros
     var expanded by remember(meal.id) { mutableStateOf(false) }
 
     Surface(
         modifier = Modifier
             .fillMaxWidth()
-            .clickable { expanded = !expanded },
+            .clickable {
+                haptics.tick()
+                expanded = !expanded
+            },
         color = c.card,
         shape = RoundedCornerShape(12.dp),
         border = BorderStroke(0.75.dp, c.border)
@@ -312,7 +317,10 @@ fun MealLogCard(
                                     modifier = Modifier
                                         .clip(RoundedCornerShape(6.dp))
                                         .background(if (active) c.cardMuted else Color.Transparent)
-                                        .clickable { onChangeSlot(meal.id, slot) }
+                                        .clickable {
+                                            haptics.tick()
+                                            onChangeSlot(meal.id, slot)
+                                        }
                                         .padding(horizontal = 7.dp, vertical = 4.dp)
                                 )
                             }
@@ -326,7 +334,10 @@ fun MealLogCard(
                                     modifier = Modifier
                                         .clip(RoundedCornerShape(6.dp))
                                         .background(c.cardMuted)
-                                        .clickable { onScaleMeal(meal, meal.servings * mult) }
+                                        .clickable {
+                                            haptics.tick()
+                                            onScaleMeal(meal, meal.servings * mult)
+                                        }
                                         .padding(horizontal = 7.dp, vertical = 4.dp)
                                 )
                             }
@@ -395,14 +406,20 @@ fun MealLogCard(
                                 text = "Save to Foods",
                                 style = MaterialTheme.typography.labelMedium,
                                 color = c.textPrimary,
-                                modifier = Modifier.clickable { onSaveCustom(meal) }
+                                modifier = Modifier.clickable {
+                                    haptics.confirm()
+                                    onSaveCustom(meal)
+                                }
                             )
                         }
                         Text(
                             text = "Delete",
                             style = MaterialTheme.typography.labelMedium,
                             color = c.danger,
-                            modifier = Modifier.clickable { onDelete(meal.id) }
+                            modifier = Modifier.clickable {
+                                haptics.warn()
+                                onDelete(meal.id)
+                            }
                         )
                     }
                 }
@@ -414,13 +431,17 @@ fun MealLogCard(
 @Composable
 private fun StepperControls(onMinus: () -> Unit, onPlus: () -> Unit) {
     val c = LocalNoFudgeColors.current
+    val haptics = LocalAppHaptics.current
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         Box(
             modifier = Modifier
                 .size(24.dp)
                 .clip(CircleShape)
                 .background(c.card)
-                .clickable(onClick = onMinus),
+                .clickable {
+                    haptics.tick()
+                    onMinus()
+                },
             contentAlignment = Alignment.Center
         ) {
             Icon(Icons.Outlined.Remove, contentDescription = "Less", modifier = Modifier.size(13.dp), tint = c.textPrimary)
@@ -430,7 +451,10 @@ private fun StepperControls(onMinus: () -> Unit, onPlus: () -> Unit) {
                 .size(24.dp)
                 .clip(CircleShape)
                 .background(c.card)
-                .clickable(onClick = onPlus),
+                .clickable {
+                    haptics.tick()
+                    onPlus()
+                },
             contentAlignment = Alignment.Center
         ) {
             Icon(Icons.Outlined.Add, contentDescription = "More", modifier = Modifier.size(13.dp), tint = c.textPrimary)
