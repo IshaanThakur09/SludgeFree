@@ -343,15 +343,37 @@ private fun EditAliasesDialog(
         onDismissRequest = onDismiss,
         containerColor = c.card,
         title = {
-            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text("Edit aliases", style = MaterialTheme.typography.titleMedium, color = c.textPrimary)
-                Text(
-                    entry.name,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = c.textSecondary,
-                    maxLines = 3,
-                    overflow = TextOverflow.Ellipsis
-                )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.Top
+            ) {
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
+                    Text("Edit aliases", style = MaterialTheme.typography.titleMedium, color = c.textPrimary)
+                    Text(
+                        entry.name,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = c.textSecondary,
+                        maxLines = 3,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                if (initial.isNotEmpty() || aliasesText.isNotEmpty()) {
+                    IconButton(
+                        onClick = { onSave("") },
+                        modifier = Modifier.size(30.dp)
+                    ) {
+                        Icon(
+                            Icons.Outlined.DeleteOutline,
+                            contentDescription = "Clear aliases",
+                            tint = c.danger,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                }
             }
         },
         text = {
@@ -378,15 +400,8 @@ private fun EditAliasesDialog(
             }
         },
         dismissButton = {
-            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                if (initial.isNotEmpty() || aliasesText.isNotEmpty()) {
-                    TextButton(onClick = { onSave("") }) {
-                        Text("Clear", color = c.danger)
-                    }
-                }
-                TextButton(onClick = onDismiss) {
-                    Text("Cancel", color = c.textSecondary)
-                }
+            TextButton(onClick = onDismiss) {
+                Text("Cancel", color = c.textSecondary)
             }
         }
     )

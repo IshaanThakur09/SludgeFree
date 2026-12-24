@@ -406,6 +406,9 @@ fun ChatScreen(
         LaunchedEffect(state.selectedDate, state.messages.isEmpty()) {
             if (state.messages.isEmpty()) isQuickCollapsed = false
         }
+        LaunchedEffect(isQuickCollapsed) {
+            if (isQuickCollapsed) quickListState.scrollToItem(0)
+        }
         LaunchedEffect(listState) {
             listState.interactionSource.interactions.collect { interaction ->
                 if (interaction is DragInteraction.Start && !isQuickCollapsed) {
@@ -424,11 +427,7 @@ fun ChatScreen(
         }
 
         val quickStackMaxHeight = 168.dp
-        val restingQuickHeight = when {
-            !showFloatingQuick -> 14.dp
-            isQuickCollapsed -> 52.dp
-            else -> (remainingQuickTemplates.size.coerceAtMost(4) * 38 + if (hasOverflowQuick) 36 else 18).dp
-        }
+        val restingQuickHeight = if (showFloatingQuick) 52.dp else 14.dp
 
         // Chat stream
         Box(
