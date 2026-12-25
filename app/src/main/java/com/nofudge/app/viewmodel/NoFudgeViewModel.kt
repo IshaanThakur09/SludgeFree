@@ -481,7 +481,10 @@ class NoFudgeViewModel(application: Application) : AndroidViewModel(application)
         viewModelScope.launch {
             _state.update { it.copy(isAiBusy = true) }
             val recentMeals = db.getMealsForDate(key)
-            val recentMsgs = db.getMessagesForDate(key).dropLast(1)
+            val activeMealIds = recentMeals.map { it.id }.toSet()
+            val recentMsgs = db.getMessagesForDate(key).dropLast(1).filter { msg ->
+                msg.type != ChatMessageType.MEAL_LOG || msg.mealIds.any { it in activeMealIds }
+            }
             val curTotals = recentMeals.fold(Macros()) { acc, m -> acc + m.macros }
             val savedTemplates = buildSavedTemplates()
             val recentTemplates = db.getRecentMealTemplates(key, daysBack = 14, limit = 12)

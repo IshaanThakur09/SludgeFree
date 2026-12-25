@@ -211,7 +211,7 @@ class GeminiMealParser(
                             append("\nDecide cleanly:")
                             append("\n- Correcting an existing meal (e.g. 'actually only 2', 'mb meant 2', 'change oil to 1 tbsp', 'make it half'): put it in 'updates' using the exact [id], leave 'dishes' empty.")
                             append("\n- Removing a meal: put its [id] in 'deleteMealIds', leave 'dishes' empty.")
-                            append("\n- Logging new food: put items in 'dishes' (dry weights for raw dal/rice/atta, oil/ghee with isOil=true).")
+                            append("\n- Logging new food: if it matches a Saved/Recent [ref=...] entry with no changes, set 'reuseRef' + 'servings' and leave 'ingredients' empty. Else if it matches a built-in VERIFIED RECIPES ID with no custom ingredient list or oil/prep override, set 'recipeId' + 'servings' and leave 'ingredients' empty. Otherwise emit 'dishes' with full 'ingredients' (dry weights for raw dal/rice/atta, oil/ghee with isOil=true).")
                             append("\n- Casual chat/question: leave 'dishes', 'updates', 'deleteMealIds' empty and answer in 'reply'.")
                         }
                     )
@@ -245,7 +245,8 @@ class GeminiMealParser(
                             "Never skip oil/ghee/butter/sugar when logging food; never invent calorie/macro numbers in 'reply' for logs/edits (the app computes exact totals from IFCT 2017 tables). " +
                             "English slang: 'mb' = 'my bad' (NOT marie biscuit). " +
                             "For normal chat, feelings, or venting, respond like a genuine, calm, thoughtful friend — do NOT force protein/diet/chana/milk advice into non-food conversations. " +
-                            "Match the user's exact language strictly (English stays English unless they actually use Hindi words). Keep replies short and natural."
+                            "Match the user's exact language strictly (English stays English unless they actually use Hindi words). Keep replies short and natural.\n" +
+                            "VERIFIED RECIPES (id|name|unit):\n" + catalog.compactRecipeIndex()
                     )
                     put("input", inputs)
                     put("response_format", JSONObject().apply {
@@ -305,7 +306,14 @@ class GeminiMealParser(
 
                 // Parse new dishes
                 val dishesArr = parsed.optJSONArray("dishes") ?: JSONArray()
-                val (meals, sanityWarnings) = resolveDishesArray(dishesArr, dateKey, defaultSlot, userText, allTemplates)
+                val (meals, sanityWarnings) = resolveDishesArray(
+                    dishesArr = dishesArr,
+                    dateKey = dateKey,
+                    defaultSlot = defaultSlot,
+                    userText = userText,
+                    templates = allTemplates,
+                    allowFuzzyRecipeMatch = photoPath == null
+                )
 
                 val baseReply = parsed.optString("reply", "").trim()
                 val reply = if (sanityWarnings.isEmpty()) baseReply else {
@@ -331,10 +339,12 @@ class GeminiMealParser(
         dateKey: String,
         defaultSlot: MealSlot,
         userText: String = "",
-        templates: List<MealTemplateRef> = emptyList()
+        templates: List<MealTemplateRef> = emptyList(),
+        allowFuzzyRecipeMatch: Boolean = true
     ): Pair<List<LoggedMeal>, List<String>> {
         val maxStatedOilG = extractMaxStatedOilGrams(userText)
         val templateByRef = templates.associateBy { it.refId }
+        val skipCanonicalRecipe = hasExplicitPrepModifier(userText)
         val meals = mutableListOf<LoggedMeal>()
         val warnings = mutableListOf<String>()
 
@@ -346,10 +356,15 @@ class GeminiMealParser(
             val unitLabel = d.optString("portionLabel", "1 serving").ifBlank { "1 serving" }
             val ingArr = d.optJSONArray("ingredients") ?: JSONArray()
             val reuseRef = d.optString("reuseRef", "").trim().takeIf { it.isNotBlank() }
-            val rawServings = if (d.has("servings") && !d.isNull("servings")) d.optDouble("servings", 1.0) else 1.0
-            val servings = rawServings.takeIf { it.isFinite() && it > 0.0 }?.coerceIn(0.15, 25.0) ?: 1.0
+            val recipeId = d.optString("recipeId", "").trim().takeIf { it.isNotBlank() }
+            val explicitServings = if (d.has("servings") && !d.isNull("servings")) d.optDouble("servings", Double.NaN) else Double.NaN
+            val servings = when {
+                explicitServings.isFinite() && explicitServings > 0.0 -> explicitServings.coerceIn(0.15, 25.0)
+                else -> Regex("^(\\d+(?:\\.\\d+)?)").find(unitLabel.trim())?.groupValues?.getOrNull(1)?.toDoubleOrNull()
+                    ?.takeIf { it in 0.15..25.0 } ?: 1.0
+            }
 
-            // Exact replay path: copy stored ingredients verbatim when reuseRef matches and no inline overrides were given
+            // 1. Exact replay path: copy stored Saved/Recent ingredients verbatim when reuseRef matches and no inline overrides were given
             val matchedTemplate = reuseRef?.let { templateByRef[it] }
             if (matchedTemplate != null && ingArr.length() == 0) {
                 val replayedIngs = matchedTemplate.ingredients.map { ing ->
@@ -377,6 +392,31 @@ class GeminiMealParser(
                     )
                 )
                 continue
+            }
+
+            // 2. Canonical built-in/custom recipe lock: exact recipeId (or fuzzy dishName fallback on text-only logs)
+            // Only applies when Gemini didn't emit explicit ingredients and user didn't request a prep/oil override.
+            if (reuseRef == null && ingArr.length() == 0 && !skipCanonicalRecipe) {
+                val exactHit = recipeId?.let { catalog.recipeById(it) }
+                val recipeHit = exactHit
+                    ?: if (allowFuzzyRecipeMatch) (catalog.bestMatch(dishName, minScore = 0.78)?.first as? CatalogEntry.Recipe)?.def else null
+                if (recipeHit != null) {
+                    val resolvedLabel = if (unitLabel == "1 serving") {
+                        "${com.nofudge.app.domain.LocalMealParser.fmt(servings)} ${com.nofudge.app.domain.LocalMealParser.pluralize(recipeHit.defaultUnit, servings)}"
+                    } else unitLabel
+                    meals.add(
+                        LoggedMeal(
+                            dateKey = dateKey,
+                            name = recipeHit.name,
+                            mealSlot = slot,
+                            servings = servings,
+                            unitLabel = resolvedLabel,
+                            originTag = if (recipeHit.source == FoodSource.CUSTOM) "Custom" else "AI→DB",
+                            ingredients = catalog.buildLoggedIngredients(recipeHit, servings)
+                        )
+                    )
+                    continue
+                }
             }
 
             val loggedIngs = mutableListOf<LoggedIngredient>()
@@ -543,11 +583,13 @@ class GeminiMealParser(
             }
         }
         if (recentMeals.isNotEmpty()) {
-            sb.append("Logged meals:\n")
+            sb.append("Currently logged meals (SOURCE OF TRUTH — anything NOT here was deleted):\n")
             recentMeals.takeLast(8).forEach { m ->
                 val oilStr = m.primaryOilIngredient?.let { ", oil=${it.grams.toInt()}g" }.orEmpty()
                 sb.append("[id=${m.id}] ${m.name} (${m.unitLabel}, servings=${m.servings}$oilStr)\n")
             }
+        } else {
+            sb.append("Currently logged meals: NONE (treat any earlier meal mentions in chat as already removed).\n")
         }
         if (recentMessages.isNotEmpty()) {
             sb.append("Recent chat:\n")
@@ -581,6 +623,12 @@ class GeminiMealParser(
             lower.split(" ").size <= 5
     }
 
+    private fun hasExplicitPrepModifier(text: String): Boolean {
+        val lower = text.lowercase()
+        return Regex("\\b(no|without|zero|extra|less|more|low|heavy|added|skip|bina)\\s+(oil|ghee|butter|tel|makkhan|sugar|cheeni|salt|malai|cream|cheese|paneer|sauce)\\b")
+            .containsMatchIn(lower)
+    }
+
     private fun buildActionSchema(): JSONObject = JSONObject().apply {
         put("type", "object")
         put("required", JSONArray(listOf("reply", "dishes")))
@@ -609,6 +657,7 @@ class GeminiMealParser(
                         put("dishName", JSONObject().put("type", "string"))
                         put("portionLabel", JSONObject().put("type", "string"))
                         put("reuseRef", JSONObject().put("type", "string"))
+                        put("recipeId", JSONObject().put("type", "string"))
                         put("servings", JSONObject().put("type", "number"))
                         put("mealType", JSONObject().put("type", "string").put("enum", JSONArray(listOf("breakfast", "lunch", "dinner", "snack"))))
                         put("ingredients", JSONObject().apply {

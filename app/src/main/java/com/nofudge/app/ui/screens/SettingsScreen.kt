@@ -259,7 +259,7 @@ fun SettingsScreen(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text("Always route chat through AI first", style = MaterialTheme.typography.bodySmall, color = c.textPrimary)
+                    Text("Always route chat through AI first (DB recipes locked)", style = MaterialTheme.typography.bodySmall, color = c.textPrimary, modifier = Modifier.weight(1f).padding(end = 8.dp))
                     Switch(checked = aiFirst, onCheckedChange = { aiFirst = it })
                 }
                 Spacer(Modifier.height(10.dp))

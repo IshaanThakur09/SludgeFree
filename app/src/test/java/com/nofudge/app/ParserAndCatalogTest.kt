@@ -413,4 +413,82 @@ class ParserAndCatalogTest {
         val (badMeals, _) = gemini.resolveDishesArray(badRef, "2026-12-24", MealSlot.SNACK, "shake", listOf(saved, repeated))
         assertTrue(badMeals.isEmpty())
     }
+
+    @Test
+    fun threeBesanChillasAreAlwaysDeterministic() {
+        val run1 = (parser.parse("3 besan chillas", "2026-12-23", MealSlot.BREAKFAST) as ChatIntent.LogMeals)
+        val run2 = (parser.parse("3 besan ka chilla", "2026-12-24", MealSlot.BREAKFAST) as ChatIntent.LogMeals)
+        val run3 = (parser.parse("3 besan chila", "2026-12-24", MealSlot.LUNCH) as ChatIntent.LogMeals)
+
+        assertTrue(run1.unmatched.isEmpty())
+        assertEquals(1, run1.meals.size)
+        assertEquals("Besan ka Chilla", run1.meals[0].name)
+        assertEquals(3.0, run1.meals[0].servings, 0.001)
+
+        assertEquals(run1.meals[0].macros.kcal, run2.meals[0].macros.kcal, 0.001)
+        assertEquals(run1.meals[0].macros.protein, run2.meals[0].macros.protein, 0.001)
+        assertEquals(run1.meals[0].macros.carbs, run2.meals[0].macros.carbs, 0.001)
+        assertEquals(run1.meals[0].macros.fat, run2.meals[0].macros.fat, 0.001)
+        assertEquals(run1.meals[0].macros.kcal, run3.meals[0].macros.kcal, 0.001)
+        assertEquals(run1.meals[0].macros.protein, run3.meals[0].macros.protein, 0.001)
+
+        val idx = catalog.compactRecipeIndex()
+        assertTrue(idx.contains("REC_BESAN_CHILLA|Besan ka Chilla|chilla"))
+        assertTrue(idx.lines().size >= 70)
+    }
+
+    @Test
+    fun verifiedRecipeIdLockingAndExplicitOverride() {
+        val gemini = GeminiMealParser(catalog)
+        val expected3 = catalog.macrosForRecipe(catalog.recipeById("REC_BESAN_CHILLA")!!, 3.0)
+
+        // 1. Exact recipeId with empty ingredients locks to DB recipe x servings
+        val byId = JSONArray().apply {
+            put(JSONObject().apply {
+                put("dishName", "besan chilla")
+                put("recipeId", "REC_BESAN_CHILLA")
+                put("servings", 3.0)
+                put("portionLabel", "1 serving")
+                put("ingredients", JSONArray())
+            })
+        }
+        val (mealsById, warnings1) = gemini.resolveDishesArray(byId, "2026-12-25", MealSlot.BREAKFAST, "3 besan chilla")
+        assertTrue(warnings1.isEmpty())
+        assertEquals(1, mealsById.size)
+        assertEquals("Besan ka Chilla", mealsById[0].name)
+        assertEquals("AI→DB", mealsById[0].originTag)
+        assertEquals("3 chilla", mealsById[0].unitLabel)
+        assertEquals(expected3.kcal, mealsById[0].macros.kcal, 0.1)
+        assertEquals(expected3.protein, mealsById[0].macros.protein, 0.1)
+
+        // 2. Fuzzy dishName fallback when recipeId omitted and servings parsed from portionLabel
+        val byName = JSONArray().apply {
+            put(JSONObject().apply {
+                put("dishName", "besan chilla")
+                put("portionLabel", "3 chilla")
+                put("ingredients", JSONArray())
+            })
+        }
+        val (mealsByName, _) = gemini.resolveDishesArray(byName, "2026-12-25", MealSlot.BREAKFAST, "3 besan chilla")
+        assertEquals(1, mealsByName.size)
+        assertEquals("Besan ka Chilla", mealsByName[0].name)
+        assertEquals(expected3.kcal, mealsByName[0].macros.kcal, 0.1)
+
+        // 3. Explicit ingredients override recipeId so DECOMPOSE EXPLICIT RECIPES rule is respected
+        val explicit = JSONArray().apply {
+            put(JSONObject().apply {
+                put("dishName", "Besan ka Chilla")
+                put("recipeId", "REC_BESAN_CHILLA")
+                put("portionLabel", "1 custom chilla")
+                put("ingredients", JSONArray().apply {
+                    put(JSONObject().put("name", "besan").put("grams", 50.0).put("isOil", false))
+                    put(JSONObject().put("name", "ghee").put("grams", 10.0).put("isOil", true))
+                })
+            })
+        }
+        val (explicitMeals, _) = gemini.resolveDishesArray(explicit, "2026-12-25", MealSlot.BREAKFAST, "1 chilla with 50g besan and 10g ghee")
+        assertEquals(1, explicitMeals.size)
+        assertEquals(2, explicitMeals[0].ingredients.size)
+        assertEquals(50.0, explicitMeals[0].ingredients[0].grams, 0.01)
+    }
 }

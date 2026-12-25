@@ -50,6 +50,13 @@ class FoodCatalog(
     fun recipeById(id: String): RecipeDef? =
         customRecipes.firstOrNull { it.id == id } ?: baseRecipes.firstOrNull { it.id == id }
 
+    /** Compact ID|Name|Unit index passed to Gemini so it selects exact DB recipes instead of guessing grams. */
+    fun compactRecipeIndex(): String = buildString {
+        (customRecipes + baseRecipes).forEach { r ->
+            append(r.id).append('|').append(r.name).append('|').append(r.defaultUnit).append('\n')
+        }
+    }.trim()
+
     fun allEntries(): List<CatalogEntry> {
         val list = ArrayList<CatalogEntry>(customRecipes.size + customFoods.size + baseRecipes.size + baseFoods.size)
         customRecipes.forEach { list.add(CatalogEntry.Recipe(it)) }
