@@ -1,19 +1,23 @@
 package com.nofudge.app.viewmodel
 
 import android.app.Application
+import android.content.Intent
 import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.nofudge.app.BuildConfig
 import com.nofudge.app.NoFudgeApp
 import com.nofudge.app.data.AiParseResult
 import com.nofudge.app.data.AiSettings
 import com.nofudge.app.data.AiUsageSnapshot
+import com.nofudge.app.data.AppUpdater
 import com.nofudge.app.data.CatalogEntry
 import com.nofudge.app.data.ChatMessage
 import com.nofudge.app.data.ChatMessageType
 import com.nofudge.app.data.ChatRole
 import com.nofudge.app.data.DailySummary
 import com.nofudge.app.data.DailyTargets
+import com.nofudge.app.data.DownloadVerifyResult
 import com.nofudge.app.data.FoodCatalog
 import com.nofudge.app.data.FoodItem
 import com.nofudge.app.data.FoodSource
@@ -26,12 +30,21 @@ import com.nofudge.app.data.MealSlot
 import com.nofudge.app.data.MealTemplateRef
 import com.nofudge.app.data.RecipeDef
 import com.nofudge.app.data.RecipeIngredientDef
+import com.nofudge.app.data.ReleaseInfo
 import com.nofudge.app.data.ThemeMode
+import com.nofudge.app.data.UpdateCheckOutcome
+import com.nofudge.app.data.UpdatePreferences
+import com.nofudge.app.data.UpdateState
 import com.nofudge.app.domain.ChatIntent
 import com.nofudge.app.domain.LocalMealParser
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -71,7 +84,10 @@ data class NoFudgeUiState(
     val quickLogTemplates: List<MealTemplateRef> = emptyList(),
     val savedFoodNames: Set<String> = emptySet(),
     val toastMessage: String? = null,
-    val aiTestStatus: String? = null
+    val aiTestStatus: String? = null,
+    val updatePrefs: UpdatePreferences = UpdatePreferences(),
+    val updateState: UpdateState = UpdateState.Idle,
+    val showUpdateDialog: Boolean = false
 ) {
     val dateKey: String get() = selectedDate.format(DateTimeFormatter.ISO_LOCAL_DATE)
 }
@@ -82,6 +98,12 @@ class NoFudgeViewModel(application: Application) : AndroidViewModel(application)
     private val store = app.settingsStore
     val catalog: FoodCatalog = app.catalog
     private val localParser = LocalMealParser(catalog)
+    private val updater = AppUpdater()
+    private val isUpdaterEnabled = !BuildConfig.DEBUG
+    private var downloadJob: Job? = null
+    private var awaitingInstallPermission = false
+    private val _externalIntents = MutableSharedFlow<Intent>(extraBufferCapacity = 4)
+    val externalIntents: SharedFlow<Intent> = _externalIntents.asSharedFlow()
     private val geminiParser = GeminiMealParser(catalog) { model, tokens, status, was429, was503 ->
         store.recordAiCall(model, tokens, status, was429, was503)
         _state.update { it.copy(aiUsage = store.loadAiUsage()) }
@@ -95,6 +117,7 @@ class NoFudgeViewModel(application: Application) : AndroidViewModel(application)
         val ai = store.loadAiSettings()
         val theme = store.loadThemeMode()
         val haptics = store.loadHapticSettings()
+        val updatePrefs = if (isUpdaterEnabled) store.loadUpdatePreferences() else UpdatePreferences(autoCheck = false)
         _state.update {
             it.copy(
                 targets = targets,
@@ -102,12 +125,21 @@ class NoFudgeViewModel(application: Application) : AndroidViewModel(application)
                 aiUsage = store.loadAiUsage(),
                 themeMode = theme,
                 hapticSettings = haptics,
-                catalogStats = buildCatalogStats()
+                catalogStats = buildCatalogStats(),
+                updatePrefs = updatePrefs
             )
         }
         reloadDate(LocalDate.now())
         refreshCatalog()
         refreshHistory()
+
+        if (isUpdaterEnabled) {
+            viewModelScope.launch(Dispatchers.IO) { updater.cleanupOldApks(app) }
+            val elapsed = System.currentTimeMillis() - updatePrefs.lastCheckMs
+            if (updatePrefs.autoCheck && elapsed >= AppUpdater.CHECK_INTERVAL_MS) {
+                checkForUpdates(manual = false)
+            }
+        }
     }
 
     private fun buildCatalogStats(): String =
@@ -939,5 +971,233 @@ class NoFudgeViewModel(application: Application) : AndroidViewModel(application)
         reloadDate(_state.value.selectedDate)
         refreshHistory()
         _state.update { it.copy(toastMessage = "All meal logs cleared") }
+    }
+
+    // --- Auto-Updater (release builds only) ---
+    fun setAutoCheckUpdates(enabled: Boolean) {
+        if (!isUpdaterEnabled) return
+        store.saveAutoCheckUpdates(enabled)
+        _state.update { it.copy(updatePrefs = it.updatePrefs.copy(autoCheck = enabled)) }
+    }
+
+    fun checkForUpdates(manual: Boolean) {
+        if (!isUpdaterEnabled) return
+        val currentState = _state.value.updateState
+        if (currentState is UpdateState.Checking ||
+            currentState is UpdateState.Downloading ||
+            currentState is UpdateState.Verifying
+        ) {
+            return
+        }
+        val prefs = store.loadUpdatePreferences()
+        viewModelScope.launch {
+            if (manual) {
+                _state.update { it.copy(updateState = UpdateState.Checking) }
+            }
+            when (
+                val outcome = updater.checkForUpdates(
+                    currentVersionName = BuildConfig.VERSION_NAME,
+                    manual = manual,
+                    cachedEtag = prefs.etag,
+                    cachedJson = prefs.cachedJson
+                )
+            ) {
+                is UpdateCheckOutcome.NoRelease -> {
+                    store.saveUpdateCheckCache(outcome.checkedAtMs, "", "")
+                    _state.update {
+                        it.copy(
+                            updatePrefs = store.loadUpdatePreferences(),
+                            updateState = if (manual) UpdateState.NoRelease(outcome.checkedAtMs) else it.updateState
+                        )
+                    }
+                }
+                is UpdateCheckOutcome.UpToDate -> {
+                    store.saveUpdateCheckCache(outcome.checkedAtMs, outcome.etag, outcome.rawJson)
+                    _state.update {
+                        it.copy(
+                            updatePrefs = store.loadUpdatePreferences(),
+                            updateState = if (manual) UpdateState.UpToDate(outcome.checkedAtMs) else it.updateState
+                        )
+                    }
+                }
+                is UpdateCheckOutcome.UpdateAvailable -> {
+                    store.saveUpdateCheckCache(outcome.checkedAtMs, outcome.etag, outcome.rawJson)
+                    val refreshedPrefs = store.loadUpdatePreferences()
+                    val shouldPopup = manual || outcome.release.tagName != refreshedPrefs.dismissedTag
+                    _state.update {
+                        it.copy(
+                            updatePrefs = refreshedPrefs,
+                            updateState = UpdateState.Available(outcome.release),
+                            showUpdateDialog = it.showUpdateDialog || shouldPopup
+                        )
+                    }
+                }
+                is UpdateCheckOutcome.Failed -> {
+                    if (manual) {
+                        _state.update { it.copy(updateState = UpdateState.Error(outcome.message)) }
+                    }
+                }
+            }
+        }
+    }
+
+    fun openUpdateDialog() {
+        if (!isUpdaterEnabled) return
+        val s = _state.value.updateState
+        if (s is UpdateState.Available ||
+            s is UpdateState.Downloading ||
+            s is UpdateState.Verifying ||
+            s is UpdateState.ReadyToInstall ||
+            s is UpdateState.Error
+        ) {
+            _state.update { it.copy(showUpdateDialog = true) }
+        }
+    }
+
+    fun dismissUpdateDialog(skipVersion: Boolean) {
+        if (!isUpdaterEnabled) return
+        val s = _state.value.updateState
+        if (skipVersion && s is UpdateState.Available) {
+            store.saveDismissedUpdateTag(s.release.tagName)
+            _state.update {
+                it.copy(
+                    updatePrefs = store.loadUpdatePreferences(),
+                    showUpdateDialog = false
+                )
+            }
+            return
+        }
+        if (s is UpdateState.Error && s.retryRelease == null) {
+            _state.update { it.copy(showUpdateDialog = false, updateState = UpdateState.Idle) }
+        } else {
+            _state.update { it.copy(showUpdateDialog = false) }
+        }
+    }
+
+    fun startUpdateDownload(release: ReleaseInfo) {
+        if (!isUpdaterEnabled) return
+        downloadJob?.cancel()
+        downloadJob = viewModelScope.launch {
+            _state.update {
+                it.copy(
+                    showUpdateDialog = true,
+                    updateState = UpdateState.Downloading(
+                        release = release,
+                        downloadedBytes = 0L,
+                        totalBytes = release.apkSizeBytes,
+                        progress = if (release.apkSizeBytes > 0L) 0f else null
+                    )
+                )
+            }
+            try {
+                when (
+                    val res = updater.downloadAndVerify(
+                        context = app,
+                        release = release,
+                        onProgress = { downloaded, total, progress ->
+                            _state.update { st ->
+                                if (st.updateState is UpdateState.Downloading) {
+                                    st.copy(updateState = UpdateState.Downloading(release, downloaded, total, progress))
+                                } else st
+                            }
+                        },
+                        onVerifying = {
+                            _state.update { it.copy(updateState = UpdateState.Verifying(release)) }
+                        }
+                    )
+                ) {
+                    is DownloadVerifyResult.Ready -> {
+                        val needsPerm = !updater.canInstallPackages(app)
+                        _state.update {
+                            it.copy(
+                                showUpdateDialog = true,
+                                updateState = UpdateState.ReadyToInstall(
+                                    release = release,
+                                    apkPath = res.apkFile.absolutePath,
+                                    sha256Verified = res.sha256Verified,
+                                    needsInstallPermission = needsPerm
+                                )
+                            )
+                        }
+                    }
+                    is DownloadVerifyResult.Failed -> {
+                        _state.update {
+                            it.copy(
+                                showUpdateDialog = true,
+                                updateState = UpdateState.Error(res.message, retryRelease = release)
+                            )
+                        }
+                    }
+                }
+            } catch (_: CancellationException) {
+                // Handled by cancelUpdateDownload
+            }
+        }
+    }
+
+    fun cancelUpdateDownload() {
+        if (!isUpdaterEnabled) return
+        val activeRelease = (_state.value.updateState as? UpdateState.Downloading)?.release
+        downloadJob?.cancel()
+        downloadJob = null
+        if (activeRelease != null) {
+            _state.update { it.copy(updateState = UpdateState.Available(activeRelease)) }
+        }
+    }
+
+    fun requestInstallReadyApk() {
+        if (!isUpdaterEnabled) return
+        val ready = _state.value.updateState as? UpdateState.ReadyToInstall ?: return
+        val file = java.io.File(ready.apkPath)
+        if (!file.exists()) {
+            _state.update {
+                it.copy(
+                    toastMessage = "Cached APK was cleared. Please download again.",
+                    updateState = UpdateState.Available(ready.release)
+                )
+            }
+            return
+        }
+        if (!updater.canInstallPackages(app)) {
+            awaitingInstallPermission = true
+            _state.update { it.copy(updateState = ready.copy(needsInstallPermission = true)) }
+            _externalIntents.tryEmit(updater.buildUnknownSourcesIntent(app))
+            return
+        }
+        awaitingInstallPermission = false
+        _state.update { it.copy(updateState = ready.copy(needsInstallPermission = false)) }
+        runCatching { updater.buildInstallIntent(app, file) }
+            .onSuccess { intent -> _externalIntents.tryEmit(intent) }
+            .onFailure { e ->
+                _state.update {
+                    it.copy(
+                        updateState = UpdateState.Error(
+                            e.message ?: "Couldn't open Android installer.",
+                            retryRelease = ready.release
+                        )
+                    )
+                }
+            }
+    }
+
+    fun openReleasePage(url: String) {
+        if (!isUpdaterEnabled) return
+        if (!AppUpdater.isAllowedDownloadUrl(url)) return
+        _externalIntents.tryEmit(updater.buildReleasePageIntent(url))
+    }
+
+    fun onAppResumed() {
+        if (!isUpdaterEnabled) return
+        val ready = _state.value.updateState as? UpdateState.ReadyToInstall ?: run {
+            awaitingInstallPermission = false
+            return
+        }
+        val canInstall = updater.canInstallPackages(app)
+        if (awaitingInstallPermission && canInstall) {
+            awaitingInstallPermission = false
+            requestInstallReadyApk()
+        } else if (ready.needsInstallPermission != !canInstall) {
+            _state.update { it.copy(updateState = ready.copy(needsInstallPermission = !canInstall)) }
+        }
     }
 }

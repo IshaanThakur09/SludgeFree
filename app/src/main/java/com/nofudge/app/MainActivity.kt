@@ -16,8 +16,10 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.BarChart
 import androidx.compose.material.icons.outlined.ChatBubbleOutline
@@ -31,6 +33,7 @@ import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
@@ -40,8 +43,13 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.nofudge.app.data.UpdateState
+import com.nofudge.app.ui.components.UpdateDialog
 import com.nofudge.app.ui.screens.ChatScreen
 import com.nofudge.app.ui.screens.FoodsScreen
 import com.nofudge.app.ui.screens.HistoryScreen
@@ -77,6 +85,29 @@ private fun NoFudgeRoot(vm: NoFudgeViewModel) {
     }
 
     val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+
+    if (!BuildConfig.DEBUG) {
+        DisposableEffect(lifecycleOwner) {
+            val observer = LifecycleEventObserver { _, event ->
+                if (event == Lifecycle.Event.ON_RESUME) {
+                    vm.onAppResumed()
+                }
+            }
+            lifecycleOwner.lifecycle.addObserver(observer)
+            onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+        }
+
+        LaunchedEffect(vm) {
+            vm.externalIntents.collect { intent ->
+                runCatching { context.startActivity(intent) }
+                    .onFailure { snackbarHostState.showSnackbar("Couldn't launch installer or settings.") }
+            }
+        }
+    }
+
+    val hasUpdateBadge = !BuildConfig.DEBUG &&
+        (state.updateState is UpdateState.Available || state.updateState is UpdateState.ReadyToInstall)
     val haptics = remember(context, state.hapticSettings) {
         AppHaptics(context, state.hapticSettings)
     }
@@ -128,7 +159,18 @@ private fun NoFudgeRoot(vm: NoFudgeViewModel) {
                                 horizontalAlignment = Alignment.CenterHorizontally,
                                 verticalArrangement = Arrangement.spacedBy(2.dp)
                             ) {
-                                Icon(icon, contentDescription = tab.label, tint = tint, modifier = Modifier.size(20.dp))
+                                Box {
+                                    Icon(icon, contentDescription = tab.label, tint = tint, modifier = Modifier.size(20.dp))
+                                    if (tab == AppTab.SETTINGS && hasUpdateBadge) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(6.dp)
+                                                .align(Alignment.TopEnd)
+                                                .offset(x = 2.dp, y = (-1).dp)
+                                                .background(c.accent, CircleShape)
+                                        )
+                                    }
+                                }
                                 Text(
                                     text = tab.label,
                                     fontSize = 10.sp,
@@ -197,10 +239,24 @@ private fun NoFudgeRoot(vm: NoFudgeViewModel) {
                         onSaveAiLimits = vm::saveAiLimits,
                         onThemeChange = vm::setThemeMode,
                         onHapticsChange = vm::setHapticSettings,
+                        onAutoCheckUpdatesChange = vm::setAutoCheckUpdates,
+                        onCheckUpdates = { vm.checkForUpdates(manual = true) },
+                        onOpenUpdateDialog = vm::openUpdateDialog,
                         onClearAll = vm::clearAllLogs
                     )
                 }
             }
+        }
+
+        if (!BuildConfig.DEBUG && state.showUpdateDialog) {
+            UpdateDialog(
+                state = state.updateState,
+                onDownload = vm::startUpdateDownload,
+                onCancelDownload = vm::cancelUpdateDownload,
+                onInstall = vm::requestInstallReadyApk,
+                onOpenReleasePage = vm::openReleasePage,
+                onDismiss = vm::dismissUpdateDialog
+            )
         }
         }
     }

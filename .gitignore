@@ -7,4 +7,5 @@ keystore/
 keystore.properties
 *.jks
 *.keystore
+*.apk
 conversation/

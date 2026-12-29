@@ -19,6 +19,14 @@ data class AiUsageSnapshot(
     val hits503Today: Int = 0
 )
 
+data class UpdatePreferences(
+    val autoCheck: Boolean = true,
+    val lastCheckMs: Long = 0L,
+    val dismissedTag: String = "",
+    val etag: String = "",
+    val cachedJson: String = ""
+)
+
 class SettingsStore(context: Context) {
     private val prefs = context.getSharedPreferences("nofudge_settings", Context.MODE_PRIVATE)
 
@@ -85,6 +93,30 @@ class SettingsStore(context: Context) {
             .putBoolean("haptics_enabled", settings.enabled)
             .putString("haptics_intensity", settings.intensity.name)
             .apply()
+    }
+
+    fun loadUpdatePreferences(): UpdatePreferences = UpdatePreferences(
+        autoCheck = prefs.getBoolean("upd_auto_check", true),
+        lastCheckMs = prefs.getLong("upd_last_check_ms", 0L),
+        dismissedTag = prefs.getString("upd_dismissed_tag", "") ?: "",
+        etag = prefs.getString("upd_etag", "") ?: "",
+        cachedJson = prefs.getString("upd_cached_json", "") ?: ""
+    )
+
+    fun saveAutoCheckUpdates(enabled: Boolean) {
+        prefs.edit().putBoolean("upd_auto_check", enabled).apply()
+    }
+
+    fun saveUpdateCheckCache(checkedAtMs: Long, etag: String, rawJson: String) {
+        prefs.edit()
+            .putLong("upd_last_check_ms", checkedAtMs)
+            .putString("upd_etag", etag)
+            .putString("upd_cached_json", rawJson)
+            .apply()
+    }
+
+    fun saveDismissedUpdateTag(tag: String) {
+        prefs.edit().putString("upd_dismissed_tag", tag.trim()).apply()
     }
 
     fun recordAiCall(

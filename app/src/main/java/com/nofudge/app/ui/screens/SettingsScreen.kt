@@ -50,12 +50,15 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.nofudge.app.BuildConfig
 import com.nofudge.app.data.AiSettings
+import com.nofudge.app.data.AppUpdater
 import com.nofudge.app.data.CalorieGoal
 import com.nofudge.app.data.DailyTargets
 import com.nofudge.app.data.HapticIntensity
 import com.nofudge.app.data.HapticSettings
 import com.nofudge.app.data.ThemeMode
+import com.nofudge.app.data.UpdateState
 import com.nofudge.app.ui.theme.LocalAppHaptics
 import com.nofudge.app.ui.theme.LocalNoFudgeColors
 import com.nofudge.app.viewmodel.NoFudgeUiState
@@ -74,6 +77,9 @@ fun SettingsScreen(
     onSaveAiLimits: (Int, Int) -> Unit,
     onThemeChange: (ThemeMode) -> Unit,
     onHapticsChange: (HapticSettings) -> Unit,
+    onAutoCheckUpdatesChange: (Boolean) -> Unit,
+    onCheckUpdates: () -> Unit,
+    onOpenUpdateDialog: () -> Unit,
     onClearAll: () -> Unit
 ) {
     val c = LocalNoFudgeColors.current
@@ -385,6 +391,124 @@ fun SettingsScreen(
                                     style = MaterialTheme.typography.labelMedium,
                                     color = if (active) c.accent else c.textSecondary,
                                     fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Updates (release builds only)
+        if (!BuildConfig.DEBUG) {
+            item {
+                val uState = state.updateState
+                val statusText = when (uState) {
+                    UpdateState.Idle -> AppUpdater.formatRelativeTime(state.updatePrefs.lastCheckMs)
+                    UpdateState.Checking -> "Checking GitHub Releases…"
+                    is UpdateState.UpToDate -> "Up to date · ${AppUpdater.formatRelativeTime(uState.checkedAtMs)}"
+                    is UpdateState.NoRelease -> "No releases published yet · ${AppUpdater.formatRelativeTime(uState.checkedAtMs)}"
+                    is UpdateState.Available -> "Update available: ${uState.release.tagName} (${AppUpdater.formatBytes(uState.release.apkSizeBytes)})"
+                    is UpdateState.Downloading -> "Downloading ${uState.release.tagName}…"
+                    is UpdateState.Verifying -> "Verifying ${uState.release.tagName}…"
+                    is UpdateState.ReadyToInstall -> "${uState.release.tagName} verified and ready to install"
+                    is UpdateState.Error -> uState.message
+                }
+                val statusColor = when (uState) {
+                    is UpdateState.Available, is UpdateState.ReadyToInstall -> c.accent
+                    is UpdateState.Error -> c.danger
+                    else -> c.textSecondary
+                }
+                val isBusy = uState is UpdateState.Checking || uState is UpdateState.Downloading || uState is UpdateState.Verifying
+                val hasActionableUpdate = uState is UpdateState.Available ||
+                    uState is UpdateState.Downloading ||
+                    uState is UpdateState.Verifying ||
+                    uState is UpdateState.ReadyToInstall
+
+                GroupCard {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("Updates", style = MaterialTheme.typography.titleMedium, color = c.textPrimary)
+                        Text("v${BuildConfig.VERSION_NAME}", style = MaterialTheme.typography.labelSmall, color = c.textSecondary)
+                    }
+                    Spacer(Modifier.height(4.dp))
+                    Text(statusText, style = MaterialTheme.typography.bodySmall, color = statusColor)
+                    Spacer(Modifier.height(10.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            "Auto-check on launch",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = c.textPrimary,
+                            modifier = Modifier.weight(1f).padding(end = 8.dp)
+                        )
+                        Switch(
+                            checked = state.updatePrefs.autoCheck,
+                            onCheckedChange = { enabled ->
+                                haptics.tick()
+                                onAutoCheckUpdatesChange(enabled)
+                            },
+                            colors = SwitchDefaults.colors(
+                                checkedTrackColor = c.accent,
+                                checkedThumbColor = c.canvas
+                            )
+                        )
+                    }
+                    Spacer(Modifier.height(10.dp))
+                    if (hasActionableUpdate) {
+                        val actionLabel = when (uState) {
+                            is UpdateState.Available -> "View ${uState.release.tagName}"
+                            is UpdateState.Downloading -> "View download (${uState.release.tagName})"
+                            is UpdateState.Verifying -> "Verifying…"
+                            is UpdateState.ReadyToInstall -> "Install ${uState.release.tagName}"
+                            else -> "View update"
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            PrimaryButton(actionLabel, Modifier.weight(1f)) {
+                                haptics.confirm()
+                                onOpenUpdateDialog()
+                            }
+                            if (!isBusy) {
+                                Text(
+                                    text = "Recheck",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = c.textSecondary,
+                                    modifier = Modifier
+                                        .clickable {
+                                            haptics.tick()
+                                            onCheckUpdates()
+                                        }
+                                        .padding(horizontal = 8.dp, vertical = 10.dp)
+                                )
+                            }
+                        }
+                    } else {
+                        Surface(
+                            color = c.cardMuted,
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(42.dp)
+                                .clickable(enabled = !isBusy) {
+                                    haptics.tick()
+                                    onCheckUpdates()
+                                }
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Text(
+                                    text = if (uState is UpdateState.Checking) "Checking…" else "Check for updates",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = if (isBusy) c.textSecondary else c.textPrimary
                                 )
                             }
                         }
